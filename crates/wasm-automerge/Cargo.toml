@@ -1,0 +1,15 @@
+[package]
+name = "wasm-automerge"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+street-core.workspace = true
+crdt-automerge.workspace = true
+wasm-bindgen.workspace = true
+automerge = { workspace = true, features = ["wasm"] }
