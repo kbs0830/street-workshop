@@ -4,11 +4,13 @@
 //! Normalisation is a pure function of the merged map and is never written back.
 
 pub mod file;
+mod history;
 pub mod position;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod view;
 
+pub use history::Reverted;
 use std::collections::BTreeMap;
 pub use view::View;
 
@@ -37,6 +39,12 @@ pub enum Error {
     Frozen,
 }
 
+/// Identifies one write of one key: `(counter, peer)`.
+pub type Stamp = (u64, u64);
+
+/// A write with the stamp it expects to replace; `None` means a key never written.
+pub type Revision = (String, Option<Val>, Option<Stamp>);
+
 /// What a CRDT library has to provide.
 pub trait Store: Sized {
     /// Identifier stored in offline files.
@@ -52,6 +60,17 @@ pub trait Store: Sized {
         self.write(vec![(key.into(), None)])
     }
     fn entries(&self) -> Entries;
+    fn get(&self, key: &str) -> Option<Val> {
+        self.entries().remove(key)
+    }
+    /// Stores without stamps (the comparison candidates) keep no undo history.
+    fn stamp(&self, _key: &str) -> Option<Stamp> {
+        None
+    }
+    /// Writes that take the place of the writes they undo, all or none.
+    fn revise(&mut self, changes: Vec<Revision>) -> Result<(), Error> {
+        self.write(changes.into_iter().map(|(k, v, _)| (k, v)).collect())
+    }
     fn commit(&mut self);
     fn snapshot(&mut self) -> Vec<u8>;
     fn version(&mut self) -> Vec<u8>;
@@ -63,6 +82,7 @@ pub struct Street<S: Store> {
     pub store: S,
     peer: u64,
     counter: u32,
+    history: history::History,
 }
 
 impl<S: Store> Street<S> {
@@ -75,14 +95,57 @@ impl<S: Store> Street<S> {
                 set("total", Val::Int(total_cm.into())),
             ])
             .expect("two short entries fit an empty document");
+        street.history = history::History::default();
         street
     }
 
     /// One user action: all of its keys change, or none do.
     fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
+        let before: Vec<_> = changes
+            .iter()
+            .map(|(k, _)| (k.clone(), self.store.get(k), self.store.stamp(k)))
+            .collect();
         self.store.write(changes)?;
         self.store.commit();
+        self.history.record(&self.store, before);
         Ok(())
+    }
+
+    /// Writes a new item. Undoing it retracts the item instead of deleting its keys.
+    fn create_item(
+        &mut self,
+        item: &str,
+        changes: Vec<(String, Option<Val>)>,
+    ) -> Result<(), Error> {
+        self.store.write(changes)?;
+        self.store.commit();
+        self.history.record_creation(format!("{item}/r"));
+        Ok(())
+    }
+
+    /// Marks an edit of somebody else's item, which keeps it visible if they retract it.
+    fn touch(&self, prefix: &str, id: &str, changes: &mut Vec<(String, Option<Val>)>) {
+        if !id.starts_with(&format!("{:x}-", self.peer)) {
+            changes.push(set(format!("{prefix}/{id}/t/{:x}", self.peer), Val::Int(1)));
+        }
+    }
+
+    /// Takes back this session's latest action, where nobody has changed it since.
+    /// `None` means there is nothing to undo.
+    pub fn undo(&mut self) -> Result<Option<Reverted>, Error> {
+        self.history.step(&mut self.store, false)
+    }
+
+    pub fn redo(&mut self) -> Result<Option<Reverted>, Error> {
+        self.history.step(&mut self.store, true)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can(false)
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can(true)
     }
 
     /// `peer` must be unique per editing session.
@@ -95,6 +158,7 @@ impl<S: Store> Street<S> {
             store,
             peer,
             counter: 0,
+            history: history::History::default(),
         }
     }
 
@@ -129,11 +193,14 @@ impl<S: Store> Street<S> {
     pub fn add_segment(&mut self, at: usize, kind: u8, width_cm: u32) -> Result<String, Error> {
         let position = self.position_at(at, None);
         let id = self.next_id();
-        self.write(vec![
-            set(format!("seg/{id}/k"), Val::Int(kind.into())),
-            set(format!("seg/{id}/w"), Val::Int(width_cm.into())),
-            set(format!("seg/{id}/p"), Val::Str(position)),
-        ])?;
+        self.create_item(
+            &format!("seg/{id}"),
+            vec![
+                set(format!("seg/{id}/k"), Val::Int(kind.into())),
+                set(format!("seg/{id}/w"), Val::Int(width_cm.into())),
+                set(format!("seg/{id}/p"), Val::Str(position)),
+            ],
+        )?;
         Ok(id)
     }
 
@@ -155,14 +222,18 @@ impl<S: Store> Street<S> {
             return Ok(());
         }
         let position = self.position_at(to, Some(id));
-        self.write(vec![set(format!("seg/{id}/p"), Val::Str(position))])
+        let mut changes = vec![set(format!("seg/{id}/p"), Val::Str(position))];
+        self.touch("seg", id, &mut changes);
+        self.write(changes)
     }
 
     pub fn set_width(&mut self, id: &str, width_cm: u32) -> Result<(), Error> {
         if !self.has_segment(id) {
             return Ok(());
         }
-        self.write(vec![set(format!("seg/{id}/w"), Val::Int(width_cm.into()))])
+        let mut changes = vec![set(format!("seg/{id}/w"), Val::Int(width_cm.into()))];
+        self.touch("seg", id, &mut changes);
+        self.write(changes)
     }
 
     pub fn delete_segment(&mut self, id: &str) -> Result<(), Error> {
@@ -192,10 +263,13 @@ impl<S: Store> Street<S> {
 
     pub fn add_pin(&mut self, at_cm: u32, text: &str) -> Result<String, Error> {
         let id = self.next_id();
-        self.write(vec![
-            set(format!("pin/{id}/at"), Val::Int(at_cm.into())),
-            set(format!("pin/{id}/text"), Val::Str(text.into())),
-        ])?;
+        self.create_item(
+            &format!("pin/{id}"),
+            vec![
+                set(format!("pin/{id}/at"), Val::Int(at_cm.into())),
+                set(format!("pin/{id}/text"), Val::Str(text.into())),
+            ],
+        )?;
         Ok(id)
     }
 
@@ -205,13 +279,16 @@ impl<S: Store> Street<S> {
 
     pub fn add_note(&mut self, text: &str) -> Result<String, Error> {
         let id = self.next_id();
-        self.write(vec![
-            set(
-                format!("note/{id}/by"),
-                Val::Str(format!("{:x}", self.peer)),
-            ),
-            set(format!("note/{id}/text"), Val::Str(text.into())),
-        ])?;
+        self.create_item(
+            &format!("note/{id}"),
+            vec![
+                set(
+                    format!("note/{id}/by"),
+                    Val::Str(format!("{:x}", self.peer)),
+                ),
+                set(format!("note/{id}/text"), Val::Str(text.into())),
+            ],
+        )?;
         Ok(id)
     }
 
@@ -219,7 +296,9 @@ impl<S: Store> Street<S> {
         if !self.store.entries().contains_key(&format!("note/{id}/by")) {
             return Ok(());
         }
-        self.write(vec![set(format!("note/{id}/text"), Val::Str(text.into()))])
+        let mut changes = vec![set(format!("note/{id}/text"), Val::Str(text.into()))];
+        self.touch("note", id, &mut changes);
+        self.write(changes)
     }
 
     pub fn delete_note(&mut self, id: &str) -> Result<(), Error> {
@@ -230,6 +309,18 @@ impl<S: Store> Street<S> {
     pub fn export_file(&mut self) -> Result<Vec<u8>, Error> {
         let room = self.room();
         file::wrap(S::LIBRARY, room, &self.store.snapshot())
+    }
+
+    /// Merges a live update from a peer, refusing one that belongs to another room.
+    pub fn sync_import(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let theirs = S::load(payload, self.peer)?;
+        if theirs
+            .get("meta/room")
+            .is_some_and(|v| self.store.get("meta/room") != Some(v))
+        {
+            return Err(Error::WrongRoom);
+        }
+        self.store.import(payload)
     }
 
     /// Merges an offline file. Nothing changes unless the whole file is accepted.

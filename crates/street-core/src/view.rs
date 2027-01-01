@@ -59,9 +59,20 @@ fn ids<'a>(entries: &'a Entries, prefix: &'a str, field: &'a str) -> impl Iterat
     })
 }
 
+/// An undone creation stays visible if somebody else has edited the item.
+fn retracted(entries: &Entries, prefix: &str, id: &str) -> bool {
+    let edits = format!("{prefix}/{id}/t/");
+    entries.contains_key(&format!("{prefix}/{id}/r"))
+        && !entries
+            .range(edits.clone()..)
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(&edits))
+}
+
 /// Segments in display order with their stored (not yet normalised) widths.
 pub fn order(entries: &Entries) -> Vec<Segment> {
     let mut list: Vec<Segment> = ids(entries, "seg", "k")
+        .filter(|id| !retracted(entries, "seg", id))
         .filter_map(|id| {
             let field = |f: &str| entries.get(&format!("seg/{id}/{f}"));
             let kind = u8::try_from(int(field("k"))?).ok()?;
@@ -138,6 +149,7 @@ impl View {
             })
             .collect();
         let pins = ids(entries, "pin", "at")
+            .filter(|id| !retracted(entries, "pin", id))
             .take(MAX_ITEMS)
             .filter_map(|id| {
                 let at = int(entries.get(&format!("pin/{id}/at")))?.min(total);
@@ -146,6 +158,7 @@ impl View {
             })
             .collect();
         let notes = ids(entries, "note", "by")
+            .filter(|id| !retracted(entries, "note", id))
             .take(MAX_ITEMS)
             .map(|id| {
                 let body = text(entries.get(&format!("note/{id}/text"))).unwrap_or("");
