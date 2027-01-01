@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tools/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+street-core = { path = "crates/street-core" }
+crdt-loro = { path = "crates/crdt-loro" }
+crdt-automerge = { path = "crates/crdt-automerge" }
+crdt-custom = { path = "crates/crdt-custom" }
+crc32fast = "1.5"
+loro = "1.21.4"
+automerge = "0.13.0"
+proptest = "1.12"
+wasm-bindgen = "=0.2.131"
+wasm-bindgen-cli-support = "=0.2.131"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

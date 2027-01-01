@@ -1,0 +1,16 @@
+[package]
+name = "street-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+
+[features]
+testkit = ["dep:proptest"]
+
+[dependencies.proptest]
+workspace = true
+optional = true

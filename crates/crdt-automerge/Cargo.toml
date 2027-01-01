@@ -1,0 +1,15 @@
+[package]
+name = "crdt-automerge"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+
+[dependencies]
+street-core.workspace = true
+automerge.workspace = true
+
+[dev-dependencies]
+street-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
