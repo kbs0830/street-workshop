@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>同步引擎驗證頁 · street-workshop</title>
 <link rel="stylesheet" href="lab.css">
@@ -49,5 +49,5 @@
 <pre id="past"></pre>
 <h2>訊息</h2>
 <pre id="log" aria-live="polite"></pre>
-<script type="module" src="lab.ts"></script>
+<script type="module" src="lab.js"></script>
 </html>

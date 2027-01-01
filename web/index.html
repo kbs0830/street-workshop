@@ -2,127 +2,129 @@
 <html lang="zh-Hant-TW">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>街道改造工作坊</title>
+<title data-t="title">街道改造工作坊</title>
 <link rel="stylesheet" href="style.css">
 <div id="screen">
 <header>
-  <h1>街道改造工作坊</h1>
-  <label class="grow">街道名稱 <input id="title" type="text" maxlength="40" placeholder="例如：中山路一段" autocomplete="off"></label>
+  <h1 data-t="title">街道改造工作坊</h1>
+  <label class="grow"><span data-t="street-name">街道名稱</span><input id="title" type="text" maxlength="40" placeholder="例如：中山路一段" data-t-hint="street-hint" autocomplete="off"></label>
   <span id="peers" role="status"></span>
+  <button id="language" type="button" lang="en">English</button>
 </header>
 <p id="fatal" class="alert" role="alert" hidden></p>
-<p id="aside-row" hidden><button id="set-aside" type="button">把打不開的存檔移到旁邊，重新向其他分頁要</button></p>
+<p id="aside-row" hidden><button id="set-aside" type="button" data-t="set-aside">把打不開的存檔移到旁邊，重新向其他分頁要</button></p>
 <p id="save-error" class="alert" role="alert" hidden></p>
 <section id="waiting" class="card" hidden>
-  <h2>還沒拿到這個房間的內容</h2>
-  <p>目前只有同一個瀏覽器的分頁會自動同步。請讓已經有內容的分頁保持開啟，或向對方要一份房間檔匯入。</p>
-  <p><label class="file">匯入房間檔 <input id="import-first" type="file" accept=".sws,.swse"></label></p>
+  <h2 data-t="waiting">還沒拿到這個房間的內容</h2>
+  <p data-t="waiting-how">目前只有同一個瀏覽器的分頁會自動同步。請讓已經有內容的分頁保持開啟，或向對方要一份房間檔匯入。</p>
+  <p><label class="file"><span data-t="import-room">匯入房間檔</span> <input id="import-first" type="file" accept=".sws,.swse"></label></p>
 </section>
 <main id="main" hidden>
-  <section id="editor" class="card" aria-label="斷面">
-    <div id="plans" class="tabs" role="group" aria-label="要看的斷面"></div>
+  <section id="editor" class="card" aria-label="斷面" data-t-label="editor">
+    <div id="plans" class="tabs" role="group" aria-label="要看的斷面" data-t-label="plans"></div>
     <div id="street">
       <div id="picture"></div>
-      <div id="blocks" role="group" aria-label="斷面積木，由左到右"></div>
+      <div id="blocks" role="group" aria-label="斷面積木，由左到右" data-t-label="blocks"></div>
       <div id="cursors" aria-hidden="true"></div>
     </div>
     <p id="budget"></p>
     <p id="overflow" class="alert" hidden></p>
-    <div id="inspector" role="group" aria-label="選取的積木">
+    <div id="inspector" role="group" aria-label="選取的積木" data-t-label="inspector">
       <span class="choice">
-        <button id="previous" type="button" aria-label="選左邊一塊">‹</button>
+        <button id="previous" type="button" aria-label="選左邊一塊" data-t-label="previous">‹</button>
         <strong id="chosen"></strong>
-        <button id="next" type="button" aria-label="選右邊一塊">›</button>
+        <button id="next" type="button" aria-label="選右邊一塊" data-t-label="next">›</button>
       </span>
       <span class="stepper">
-        <button id="narrower" type="button" aria-label="縮窄 0.1 公尺">−</button>
-        <label><span class="hidden-text">寬度，公尺</span><input id="width" type="number" step="0.1" inputmode="decimal"></label>
-        <span aria-hidden="true">公尺</span>
-        <button id="wider" type="button" aria-label="加寬 0.1 公尺">＋</button>
+        <button id="narrower" type="button" aria-label="縮窄 0.1 公尺" data-t-label="narrower">−</button>
+        <label><span class="hidden-text" data-t="width">寬度，公尺</span><input id="width" type="number" step="0.1" inputmode="decimal"></label>
+        <span aria-hidden="true" data-t="metres">公尺</span>
+        <button id="wider" type="button" aria-label="加寬 0.1 公尺" data-t-label="wider">＋</button>
       </span>
       <span class="moves">
-        <button id="left" type="button">左移</button>
-        <button id="right" type="button">右移</button>
-        <button id="delete" type="button">刪除</button>
+        <button id="left" type="button" data-t="left">左移</button>
+        <button id="right" type="button" data-t="right">右移</button>
+        <button id="delete" type="button" data-t="delete">刪除</button>
       </span>
     </div>
-    <h2>加積木</h2>
-    <div id="palette" class="grid" role="group" aria-label="加積木"></div>
+    <h2 data-t="add">加積木</h2>
+    <div id="palette" class="grid" role="group" aria-label="加積木" data-t-label="add-label"></div>
     <div class="row">
-      <button id="undo" type="button">撤銷</button>
-      <button id="redo" type="button">重做</button>
-      <label>路寬 <input id="total" type="number" step="0.1" inputmode="decimal"> 公尺</label>
+      <button id="undo" type="button" data-t="undo">撤銷</button>
+      <button id="redo" type="button" data-t="redo">重做</button>
+      <label><span data-t="total">路寬</span> <input id="total" type="number" step="0.1" inputmode="decimal"> <span data-t="metres">公尺</span></label>
     </div>
     <div id="plan-tools" class="row">
-      <label class="grow">方案名稱 <input id="plan-name" type="text" maxlength="30" autocomplete="off"></label>
-      <button id="delete-plan" type="button">刪除這個方案</button>
+      <label class="grow"><span data-t="plan-name">方案名稱</span><input id="plan-name" type="text" maxlength="30" autocomplete="off"></label>
+      <button id="delete-plan" type="button" data-t="delete-plan">刪除這個方案</button>
     </div>
     <details>
-      <summary>拖拉與鍵盤操作</summary>
-      <p>按住積木左右拖可以換位置，拖選取積木右緣的把手可以調寬。用鍵盤時先移到積木上：左右鍵選別塊，Shift＋左右鍵換位置，＋、− 調寬，Delete 刪除。</p>
+      <summary data-t="how">拖拉與鍵盤操作</summary>
+      <p data-t="how-text">按住積木左右拖可以換位置，拖選取積木右緣的把手可以調寬。用鍵盤時先移到積木上：左右鍵選別塊，Shift＋左右鍵換位置，＋、− 調寬，Delete 刪除。</p>
     </details>
   </section>
   <section class="card" aria-labelledby="metrics-title">
-    <h2 id="metrics-title">指標（估算）</h2>
+    <h2 id="metrics-title" data-t="metrics">指標（估算）</h2>
     <dl id="metrics"></dl>
     <ul id="warnings"></ul>
-    <p class="small">用斷面寬度推估，不是交通量調查，也不能代替設計審查。運人量取自 Global Street Design Guide 的每 3 公尺寬上限；過街秒數取自道路交通標誌標線號誌設置規則第 231 條；提醒門檻取自市區道路及附屬工程設計規範。</p>
+    <p class="small" data-t="metrics-about">用斷面寬度推估，不是交通量調查，也不能代替設計審查。運人量取自 Global Street Design Guide 的每 3 公尺寬上限；過街秒數取自道路交通標誌標線號誌設置規則第 231 條；提醒門檻取自市區道路及附屬工程設計規範。</p>
   </section>
   <section class="card" aria-labelledby="pins-title">
-    <h2 id="pins-title">插針留言</h2>
-    <label class="stack">哪裡有問題 <select id="pin-place"></select></label>
-    <p><button id="pin-pick" type="button" aria-pressed="false">在斷面圖上點位置</button></p>
-    <label class="stack">說明 <textarea id="pin-text" rows="2" maxlength="200" placeholder="例如：這裡右轉死角很危險"></textarea></label>
-    <p><button id="add-pin" type="button" class="primary">插針</button></p>
-    <ol id="pins" tabindex="0" aria-label="全部留言"></ol>
-    <p><button id="save-pins" type="button">下載全部留言</button></p>
+    <h2 id="pins-title" data-t="pins">插針留言</h2>
+    <label class="stack"><span data-t="pin-place">哪裡有問題</span><select id="pin-place"></select></label>
+    <p><button id="pin-pick" type="button" aria-pressed="false" data-t="pin-pick">在斷面圖上點位置</button></p>
+    <label class="stack"><span data-t="pin-text">說明</span><textarea id="pin-text" rows="2" maxlength="200" placeholder="例如：這裡右轉死角很危險" data-t-hint="pin-hint"></textarea></label>
+    <p><button id="add-pin" type="button" class="primary" data-t="add-pin">插針</button></p>
+    <ol id="pins" tabindex="0" aria-label="全部留言" data-t-label="all-pins"></ol>
+    <p><button id="save-pins" type="button" data-t="save-pins">下載全部留言</button></p>
   </section>
   <section class="card" aria-labelledby="vote-title">
-    <h2 id="vote-title">排序投票</h2>
+    <h2 id="vote-title" data-t="vote">排序投票</h2>
     <p id="vote-help"></p>
-    <div id="ballot" class="stack" role="group" aria-label="你的排序"></div>
+    <div id="ballot" class="stack" role="group" aria-label="你的排序" data-t-label="ballot"></div>
     <div class="row">
-      <button id="cast" type="button" class="primary">送出投票</button>
-      <button id="clear-ballot" type="button">清空重選</button>
+      <button id="cast" type="button" class="primary"></button>
+      <button id="clear-ballot" type="button" data-t="clear-ballot">清空重選</button>
     </div>
     <p id="my-vote" role="status"></p>
-    <h3>目前結果</h3>
+    <h3 data-t="result">目前結果</h3>
     <p id="verdict"></p>
     <div id="rounds"></div>
-    <p class="small">一個瀏覽器一票，可以改票。匿名編號存在瀏覽器裡，換瀏覽器或清除資料就能再投，所以這不是防灌票的正式表決。投票後方案還能修改，票跟著方案走。</p>
+    <p class="small" data-t="vote-about">一個瀏覽器一票，可以改票。匿名編號存在瀏覽器裡，換瀏覽器或清除資料就能再投，所以這不是防灌票的正式表決。投票後方案還能修改，票跟著方案走。</p>
   </section>
   <section class="card" aria-labelledby="files-title">
-    <h2 id="files-title">提案書、檔案與房間</h2>
+    <h2 id="files-title" data-t="files">提案書、檔案與房間</h2>
     <div class="grid wide">
-      <button id="print" type="button" class="primary">列印 A4 提案書</button>
-      <button id="copy-link" type="button">複製房間連結</button>
-      <button id="export-section" type="button">匯出這個斷面（JSON）</button>
-      <label class="file">匯入斷面（JSON） <input id="import-section" type="file" accept=".json,application/json"></label>
-      <button id="export-sealed" type="button">匯出房間檔（加密）</button>
-      <button id="export-plain" type="button">匯出房間檔（不加密）</button>
-      <label class="file">匯入房間檔 <input id="import" type="file" accept=".sws,.swse"></label>
-      <button id="toggle" type="button">斷線</button>
-      <button id="new-room" type="button">開新房間</button>
+      <button id="print" type="button" class="primary" data-t="print">列印 A4 提案書</button>
+      <button id="copy-link" type="button" data-t="copy-link">複製房間連結</button>
+      <button id="export-section" type="button" data-t="export-section">匯出這個斷面（JSON）</button>
+      <label class="file"><span data-t="import-section">匯入斷面（JSON）</span><input id="import-section" type="file" accept=".json,application/json"></label>
+      <button id="export-sealed" type="button" data-t="export-sealed">匯出房間檔（加密）</button>
+      <button id="export-plain" type="button" data-t="export-plain">匯出房間檔（不加密）</button>
+      <label class="file"><span data-t="import-room">匯入房間檔</span> <input id="import" type="file" accept=".sws,.swse"></label>
+      <button id="toggle" type="button"></button>
+      <button id="new-room" type="button" data-t="new-room">開新房間</button>
     </div>
-    <p class="small">房間連結就是鑰匙：拿到連結的人都能讀、改、刪全部內容。加密的房間檔要用這個房間的連結開，不加密的誰拿到都能讀。目前只有同一個瀏覽器的分頁會自動同步，跨裝置請用房間檔。</p>
+    <p class="small" data-t="files-about">房間連結就是鑰匙：拿到連結的人都能讀、改、刪全部內容。加密的房間檔要用這個房間的連結開，不加密的誰拿到都能讀。目前只有同一個瀏覽器的分頁會自動同步，跨裝置請用房間檔。</p>
     <p id="rejected" role="status"></p>
   </section>
 </main>
 <p id="message" role="status"></p>
+<p id="others" class="hidden-text" aria-live="polite"></p>
 <dialog id="print-dialog" aria-labelledby="print-title">
-  <h2 id="print-title">列印 A4 提案書</h2>
-  <label class="stack">改造後要印哪個方案 <select id="print-plan"></select></label>
+  <h2 id="print-title" data-t="print">列印 A4 提案書</h2>
+  <label class="stack"><span data-t="print-plan">改造後要印哪個方案</span><select id="print-plan"></select></label>
   <p id="print-pins"></p>
-  <p class="alert">QR Code 含有房間金鑰：拿到紙本或 PDF 的任何人都能讀、改、刪這個房間的全部內容，而且收不回來。公開張貼請選「不印 QR Code」。</p>
+  <p class="alert" data-t="print-qr-warning">QR Code 含有房間金鑰：拿到紙本或 PDF 的任何人都能讀、改、刪這個房間的全部內容，而且收不回來。公開張貼請選「不印 QR Code」。</p>
   <div class="grid wide">
-    <button id="print-plain" type="button" class="primary">列印，不印 QR Code</button>
-    <button id="print-qr" type="button">列印，含 QR Code</button>
-    <button id="print-cancel" type="button">取消</button>
+    <button id="print-plain" type="button" class="primary" data-t="print-plain">列印，不印 QR Code</button>
+    <button id="print-qr" type="button" data-t="print-qr">列印，含 QR Code</button>
+    <button id="print-cancel" type="button" data-t="cancel">取消</button>
   </div>
 </dialog>
 </div>
 <div id="proposal"></div>
-<script type="module" src="app.ts"></script>
+<script type="module" src="app.js"></script>
 </html>

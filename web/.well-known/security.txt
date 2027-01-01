@@ -1,0 +1,4 @@
+# Private reports about the software. Do not include a room link: it holds the key of the room.
+Contact: https://github.com/kbs0830/street-workshop/security/advisories/new
+Expires: 2027-12-01T00:00:00.000Z
+Preferred-Languages: zh-TW, en

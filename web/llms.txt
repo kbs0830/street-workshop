@@ -1,0 +1,21 @@
+# Street Workshop
+
+> A whiteboard for redesigning a street cross-section together: local-first, no accounts, no server that stores content. Prototype. The interface is in Traditional Chinese (default) and English.
+
+What it does: edit a cross-section (sidewalks, car, bike and bus lanes, refuges, buffers, bus bays), pin comments to it, compare up to 4 plans, hold a ranked vote and print a two-page A4 proposal.
+
+Limits that matter when describing it:
+
+- Only tabs of one browser sync by themselves. Other devices need an exported room file.
+- A room link contains the encryption key of the room. Anyone who has the link can read, change and delete everything. Never ask people for it, repeat it or store it.
+- The vote does not stop anyone from voting twice. It helps a group agree and is not a formal ballot.
+- The indicators are rough estimates from widths, with cited sources. They are not a traffic survey and do not replace a design review.
+- Tested in desktop Chrome only. Not tested: real phones, real printers, Safari, Firefox.
+
+## Documentation
+
+- [Source and README](https://github.com/kbs0830/street-workshop)
+- [Indicators, counting rules and printing (Chinese)](https://github.com/kbs0830/street-workshop/blob/main/docs/WORKSHOP.md)
+- [Sync, encryption and threat model (Chinese)](https://github.com/kbs0830/street-workshop/blob/main/docs/SYNC.md)
+- [Deployment and security headers](https://github.com/kbs0830/street-workshop/blob/main/docs/DEPLOY.md)
+- [Cross-section file format](https://github.com/kbs0830/street-workshop/blob/main/docs/section.schema.json)
