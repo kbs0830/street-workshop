@@ -22,6 +22,20 @@ export interface Room {
   can_undo(): boolean;
   can_redo(): boolean;
   room_id(): bigint;
+  set_total(totalCm: number): void;
+  set_title(title: string): void;
+  /** `plan` is a plan id, or '' for the street as it is today. */
+  add_segment_in(plan: string, at: number, kind: number, widthCm: number): string;
+  add_plan(name: string, kinds: Uint8Array, widthsCm: Uint32Array): string;
+  rename_plan(id: string, name: string): void;
+  delete_plan(id: string): void;
+  replace_section(plan: string, kinds: Uint8Array, widthsCm: Uint32Array): void;
+  /** Without a place the pin is about the junction. */
+  add_pin_in(plan: string, atCm: number | undefined, text: string): string;
+  delete_pin(id: string): void;
+  vote(participant: string, ranking: string): void;
+  /** Read with `readModel`. */
+  rows(): string[];
 }
 
 export interface RoomClass {

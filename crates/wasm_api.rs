@@ -92,8 +92,8 @@ macro_rules! room {
                 for (who, ranking) in &v.votes {
                     out += &format!("vote {who} {}\n", ranking.join(">"));
                 }
-                for (id, (at, text)) in &v.pins {
-                    out += &format!("pin {id} {at} {text}\n");
+                for (id, pin) in &v.pins {
+                    out += &format!("pin {id} {} {}\n", pin.at.unwrap_or(0), pin.text);
                 }
                 for (id, text) in &v.notes {
                     out += &format!("note {id} {text}\n");

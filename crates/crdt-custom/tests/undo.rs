@@ -255,3 +255,36 @@ fn a_used_up_revision_is_reported_and_changes_nothing() {
     a.vote("p", "C").unwrap();
     assert_eq!(a.store.get("vote/p"), Some(Val::Str("C".into())));
 }
+
+#[test]
+fn undoing_a_plan_hides_it_unless_somebody_worked_on_it() {
+    for touched in [false, true] {
+        let (mut a, mut b) = pair(A, B);
+        let plan = a.add_plan("plan", &[(0, 300), (1, 300)]).unwrap();
+        pull(&mut b, &mut a);
+        if touched {
+            b.add_segment_in(&plan, 0, 4, 200).unwrap();
+        }
+        a.undo().unwrap();
+        pull(&mut a, &mut b);
+        pull(&mut b, &mut a);
+        assert_eq!(a.view(), b.view());
+        assert_eq!(a.view().plans.len(), usize::from(touched));
+        if touched {
+            assert_eq!(a.view().plans[0].segments.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn undoing_a_replaced_section_restores_the_old_one() {
+    let (mut a, _) = pair(A, B);
+    let before = a.view();
+    a.replace_section("", &[(0, 200), (6, 300)]).unwrap();
+    let after = a.view();
+    assert_eq!(after.segments.len(), 2);
+    a.undo().unwrap();
+    assert_eq!(a.view(), before);
+    a.redo().unwrap();
+    assert_eq!(a.view(), after);
+}
