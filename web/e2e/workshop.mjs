@@ -442,9 +442,15 @@ try {
     for (const x of [box.x + 30, box.x + 60, target.x + 10]) await touch('touchMove', x);
     await touch('touchEnd');
     await until('the moved lane', async () => (await blocks(phone))[1] === '車道 3.6');
-    const small = await phone.locator('button:visible, input:visible, select:visible').evaluateAll((all) =>
-      all.filter((e) => !e.closest('#blocks') && e.type !== 'file' && e.getBoundingClientRect().height < 43).map((e) => `${e.id || e.textContent} ${e.getBoundingClientRect().height}`),
-    );
+    // In one step: every redraw replaces the plan buttons, and a locator can hand over ones just removed.
+    const [seen, small] = await phone.evaluate(() => {
+      const all = [...document.querySelectorAll('button, input, select')].filter(
+        (e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest('#blocks') && e.type !== 'file',
+      );
+      const height = (e) => e.getBoundingClientRect().height;
+      return [all.length, all.filter((e) => height(e) < 43).map((e) => `${e.id || e.textContent} ${height(e)}`)];
+    });
+    assert.ok(seen > 10, `only ${seen} controls measured`);
     assert.deepEqual(small, []);
     await act(phone, '#add-plan');
     await shot(phone, 'phone-390', { fullPage: true });
