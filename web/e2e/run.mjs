@@ -397,8 +397,9 @@ try {
   });
 
   await check('the new room button creates another room', async () => {
-    const page = await tab('device=n', link, 'waiting');
+    const page = await tab('device=n', link);
     await page.click('#new-room');
+    await page.waitForFunction((old) => location.hash !== old, link);
     await state(page, 'ready');
     assert.notEqual(hashPart(page), link);
     await shows(page, START);
