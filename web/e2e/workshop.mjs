@@ -33,6 +33,11 @@ context.on('page', (page) => {
   page.on('dialog', (d) => (problems.push(`dialog ${d.message()}`), d.dismiss()));
 });
 
+// Report-only policies included: they block nothing, so nothing else would show a violation.
+await context.addInitScript(() =>
+  addEventListener('securitypolicyviolation', (e) => console.error(`CSP ${e.disposition}: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`)),
+);
+
 const results = [];
 async function check(name, body) {
   const start = Date.now();
@@ -79,6 +84,12 @@ const blocks = (page) =>
   );
 const shows = (page, list) => until(`blocks ${list}`, async () => (await blocks(page)).join() === list.join());
 const block = (page, i) => page.locator('#blocks button').nth(i);
+/** Where something is, in one step: a redraw in between would hand over an element that is gone. */
+const boxOf = (page, selector, i = 0) =>
+  page.evaluate(([selector, i]) => {
+    const { x, y, width, height } = document.querySelectorAll(selector)[i].getBoundingClientRect();
+    return { x, y, width, height };
+  }, [selector, i]);
 const plan = (page, name) => page.locator('#plans button', { hasText: name });
 const rank = (page, name) => page.locator('#ballot button', { hasText: name });
 const addPin = async (page, note, place) => {
@@ -130,7 +141,7 @@ try {
 
   await check('mouse: drag to reorder, drag the edge to resize', async () => {
     const centre = async (i) => {
-      const box = await block(a, i).boundingBox();
+      const box = await boxOf(a, '#blocks button', i);
       return [box.x + box.width / 2, box.y + box.height / 2];
     };
     const [x, y] = await centre(6);
@@ -141,8 +152,8 @@ try {
     await a.mouse.move(to, y, { steps: 5 });
     await a.mouse.up();
     await shows(b, ['人行道 2', '車道 3.4', '車道 3.5', '庇護島 1.5', '車道 3.5', '車道 3.5', '人行道 2.1']);
-    const handle = await a.locator('#handle').boundingBox();
-    const street = await a.locator('#blocks').boundingBox();
+    const handle = await boxOf(a, '#handle');
+    const street = await boxOf(a, '#blocks');
     await a.mouse.move(handle.x + handle.width / 2, y);
     await a.mouse.down();
     await a.mouse.move(handle.x + handle.width / 2 + (street.width * 50) / 2000, y, { steps: 5 });
@@ -234,7 +245,7 @@ try {
     assert.match(await text(a, '#pins'), /現況，路口\s*路口沒有行穿線/);
     assert.equal(await a.locator('#pins img').count(), 0);
     await a.click('#pin-pick');
-    const box = await a.locator('#blocks').boundingBox();
+    const box = await boxOf(a, '#blocks');
     await a.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     assert.equal(await a.locator('#pin-place option:checked').innerText(), '左起 10 公尺');
     await addPin(a, '暫時的');
@@ -312,8 +323,8 @@ try {
   });
 
   // ---- paper ----
-  const sheets = () =>
-    a.evaluate(() =>
+  const sheets = (page = a) =>
+    page.evaluate(() =>
       [...document.querySelectorAll('.sheet')].map((s) => {
         const box = s.getBoundingClientRect();
         const inside = [...s.querySelectorAll('*')].every((e) => {
@@ -418,23 +429,222 @@ try {
     assert.ok(list.includes(`39 ${long}`));
   });
 
+  // ---- languages and accessibility ----
+  /** Chinese on screen, or in what a screen reader gets, outside parts marked as Chinese. */
+  const chinese = (page) =>
+    page.evaluate(() => {
+      const found = [];
+      const han = /[\p{Script=Han}\u3000-\u303f\uff01-\uff0a\uff0c-\uffef]/u;
+      for (const el of document.querySelectorAll('html, title, body, body *')) {
+        if (el.closest('script, [lang^="zh"]')) continue;
+        const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.data);
+        for (const text of [...own, el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('title')]) {
+          if (text && han.test(text)) found.push(`${el.tagName} ${el.id} ${text.trim()}`);
+        }
+      }
+      return found;
+    });
+
+  await check('English: nothing Chinese is left on the page, in messages or on paper, and the choice is kept', async () => {
+    const page = await tab('device=en');
+    assert.equal(await page.getAttribute('html', 'lang'), 'zh-Hant-TW');
+    await page.click('#language');
+    assert.equal(await page.getAttribute('html', 'lang'), 'en');
+    assert.equal(await page.title(), 'Street Redesign Workshop');
+    assert.equal(await block(page, 0).getAttribute('aria-label'), 'Block 1, Sidewalk, 2 m');
+    const clean = async (when) => assert.deepEqual(await chinese(page), [], when);
+    await clean('at the start');
+    const narrow = [['car', 280], ['sidewalk', 150], ['car', 280], ['bus-bay', 300], ['bus-lane', 300], ['refuge', 100], ['car', 280], ['buffer', 30]];
+    const file = { format: 'street-workshop-section', version: 1, totalCm: 2000, segments: narrow.map(([kind, widthCm]) => ({ kind, widthCm })) };
+    await act(page, '#add-plan');
+    await message(page, /Copied “Existing street” to “Plan A”/);
+    await clean('with a plan');
+    await act(page, '#add-plan');
+    for (const name of ['Existing street', 'Plan B']) {
+      await plan(page, name).click();
+      await upload(page, '#import-section', 'narrow.json', JSON.stringify(file));
+      await message(page, /Replaced the blocks/);
+    }
+    assert.ok((await page.locator('#warnings li').count()) >= 6);
+    await clean('with every reminder');
+    await upload(page, '#import-section', 'bad.json', JSON.stringify({ ...file, segments: [{ kind: 'car', widthCm: 1 }] }));
+    await message(page, /width of block 1 \(Car lane\)/);
+    await page.click('#palette [data-kind="bus-lane"]');
+    await message(page, /does not fit/);
+    for (const note of ['Blind corner', 'No crossing here']) await addPin(page, note, 'Junction');
+    await rank(page, 'Plan B').click();
+    await act(page, '#cast');
+    await until('the vote', async () => /“Plan B” wins. 1 ballot in all/.test(await text(page, '#verdict')));
+    await act(page, '#undo');
+    await page.click('#toggle');
+    await clean('with pins, a vote and no connection');
+    await page.click('#toggle');
+    await page.fill('#title', 'Main Street');
+    await page.press('#title', 'Enter');
+    await settled(page);
+    assert.match((await saveAs(page, '#save-pins')).toString(), /^1\. Plan B, Junction: /);
+
+    await rank(page, 'Plan B').click();
+    await act(page, '#cast');
+    for (let i = 0; i < 30; i++) await addPin(page, `${i} ${'Parked scooters and a utility box leave no room for wheelchairs here. '.repeat(2)}`);
+    await page.evaluate(() => (window.print = () => {}));
+    await page.click('#print');
+    assert.match(await text(page, '#print-dialog'), /There are 32 comments[^]*holds the key of the room/);
+    await clean('with the print dialog');
+    await page.click('#print-qr');
+    await clean('with the proposal');
+    await page.emulateMedia({ media: 'print' });
+    for (const sheet of await sheets(page)) assert.equal(sheet.fits, true);
+    await shot(page, 'proposal-en', { fullPage: true });
+    const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+    assert.equal(pages(pdf), 2);
+    if (SHOTS) await writeFile(join(SHOTS, 'proposal-en.pdf'), pdf);
+    await page.emulateMedia({ media: null });
+
+    await page.reload();
+    await page.waitForSelector('#blocks button');
+    assert.equal(await page.getAttribute('html', 'lang'), 'en');
+    await clean('after a reload');
+    await shot(page, 'desktop-en', { fullPage: true });
+    const back = page.locator('#language');
+    assert.deepEqual([await back.innerText(), await back.getAttribute('lang')], ['中文', 'zh-Hant-TW']);
+    await back.click();
+    assert.equal(await page.getAttribute('html', 'lang'), 'zh-Hant-TW');
+    assert.equal(await text(page, '#undo'), '撤銷');
+    assert.match(await text(page, '#verdict'), /勝出/);
+    await page.close();
+  });
+
+  await check('a screen reader hears about the others, not about oneself, and not too often', async () => {
+    const one = await tab('device=g');
+    const two = await tab('device=h', new URL(one.url()).hash);
+    await peers(one, 1);
+    await peers(two, 1);
+    for (const page of [one, two]) {
+      await page.evaluate(() => {
+        globalThis.heard = [];
+        for (const el of document.querySelectorAll('[aria-live], [role="status"]')) {
+          new MutationObserver(() => heard.push({ id: el.id, text: el.textContent, at: performance.now() })).observe(el, { childList: true, characterData: true, subtree: true });
+        }
+      });
+    }
+    await block(one, 1).click();
+    for (let i = 0; i < 6; i++) await act(one, '#narrower');
+    await addPin(one, '路口太寬', '路口');
+    await converged(one, two);
+    await until('the pin in the news', () => two.evaluate(() => heard.some((h) => h.id === 'others' && h.text.includes('新增 1 則留言'))), 9000);
+    const heard = (page, id) => page.evaluate((id) => globalThis.heard.filter((h) => h.id === id), id);
+    const news = await heard(two, 'others');
+    assert.equal(news[0].text, '其他人：修改了「現況」的斷面。');
+    for (let i = 1; i < news.length; i++) assert.ok(news[i].at - news[i - 1].at > 4900, JSON.stringify(news));
+    assert.ok(news.length <= 3, JSON.stringify(news));
+    assert.deepEqual(await heard(one, 'others'), []);
+    // Redrawing must not write the same words into a live region again.
+    for (const page of [one, two]) for (const id of ['peers', 'my-vote']) assert.deepEqual(await heard(page, id), [], id);
+    await one.close();
+    await two.close();
+  });
+
+  await check('the keyboard reaches every control, the focus shows, and a pin can be placed', async () => {
+    const page = await tab('device=k');
+    await act(page, '#add-plan');
+    await act(page, '#add-plan');
+    await page.keyboard.press('Shift+Tab');
+    await page.evaluate(() => document.activeElement.blur());
+    await page.locator('#title').focus();
+    const wanted = await page.evaluate(() =>
+      [...document.querySelectorAll('button, input, select, textarea, summary, [tabindex="0"]')]
+        .filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.disabled)
+        .map((e, i) => (e.dataset.stop = String(i))),
+    );
+    const reached = new Set();
+    for (let i = 0; i < wanted.length + 10; i++) {
+      // One step at a time: a redraw replaces buttons, and the new ones carry no mark.
+      const { stop, seen, what } = await page.evaluate(() => {
+        const e = document.activeElement;
+        const ring = getComputedStyle(e.type === 'file' ? e.closest('.file') : e);
+        return { stop: e.dataset.stop, seen: ring.outlineStyle !== 'none' && parseFloat(ring.outlineWidth) >= 2, what: e.id || e.textContent };
+      });
+      if (stop !== undefined) {
+        assert.ok(seen, `no focus ring on ${what}`);
+        reached.add(stop);
+      }
+      await page.keyboard.press('Tab');
+    }
+    assert.deepEqual(wanted.filter((w) => !reached.has(w)), []);
+
+    await page.locator('#pin-pick').focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getAttribute('#pin-pick', 'aria-pressed'), 'false');
+    await page.keyboard.press('Enter');
+    await block(page, 1).focus();
+    await page.keyboard.press('Enter');
+    // The second block runs from 2 to 5.5 m.
+    assert.equal(await page.locator('#pin-place option:checked').innerText(), '左起 3.8 公尺');
+    await page.keyboard.type('鍵盤插的');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await until('the pin', async () => (await page.locator('#pins li').count()) === 1);
+    await page.locator('#pins button').focus();
+    await page.keyboard.press('Enter');
+    await until('no pin', async () => (await page.locator('#pins li').count()) === 0);
+    await page.locator('#delete-plan').focus();
+    await page.keyboard.press('Enter');
+    await until('the focus on the existing street', () => page.evaluate(() => document.activeElement?.textContent === '現況'));
+    await page.close();
+  });
+
+  await check('forced colors: selection, focus and disabled controls stay visible', async () => {
+    const page = await tab('device=hc');
+    await act(page, '#add-plan');
+    await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+    await block(page, 1).focus();
+    await page.keyboard.press('ArrowRight');
+    const look = await page.evaluate(() => {
+      const style = (selector) => getComputedStyle(document.querySelector(selector));
+      const probe = (colour) => {
+        const el = document.body.appendChild(document.createElement('i'));
+        el.style.color = colour;
+        const value = getComputedStyle(el).color;
+        el.remove();
+        return value;
+      };
+      const block = getComputedStyle(document.activeElement);
+      return {
+        mark: block.boxShadow,
+        ring: `${block.outlineStyle} ${block.outlineColor}`,
+        tab: style('#plans [aria-pressed="true"]').backgroundColor === probe('Highlight'),
+        disabled: style('#redo').color === probe('GrayText') && style('#redo').opacity === '1',
+      };
+    });
+    assert.match(look.mark, /rgb\(45, 90, 142\)/);
+    assert.equal(look.ring, 'solid rgb(26, 26, 26)');
+    assert.ok(look.tab && look.disabled, JSON.stringify(look));
+    // Not `fullPage`: those pictures come out without the forced colors.
+    await shot(page, 'forced-colors');
+    await page.close();
+  });
+
   // ---- a phone ----
   await check('390 and 320 pixels: no sideways scrolling, the street on the first screen, touch works', async () => {
     const phone = await tab('device=phone');
-    for (const width of [320, 390]) {
+    for (const [width, language] of [[320, 'en'], [390, 'en'], [320, 'zh'], [390, 'zh']]) {
       await phone.setViewportSize({ width, height: 844 });
+      if (!(await phone.getAttribute('html', 'lang')).startsWith(language)) await phone.click('#language');
       await phone.waitForTimeout(150);
       const size = await phone.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
-      assert.ok(size[0] <= size[1], `${size}`);
-      const street = await phone.locator('#street').boundingBox();
+      assert.ok(size[0] <= size[1], `${size} ${language}`);
+      await shot(phone, `phone-${width}-${language}`, { fullPage: true });
+      const street = await boxOf(phone, '#street');
       assert.ok(street.y + street.height < 844 / 2, `street ends at ${street.y + street.height}`);
     }
     await block(phone, 2).tap();
     await phone.locator('#wider').tap();
     await until('a wider lane', async () => (await blocks(phone))[2] === '車道 3.6');
-    const box = await block(phone, 1).boundingBox();
+    const box = await boxOf(phone, '#blocks button', 1);
     const y = box.y + box.height / 2;
-    const target = await block(phone, 4).boundingBox();
+    const target = await boxOf(phone, '#blocks button', 4);
     const cdp = await context.newCDPSession(phone);
     const touch = (type, x) =>
       cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
@@ -460,7 +670,7 @@ try {
     await phone.close();
   });
 
-  await check('no page errors, console errors or dialogs', async () => {
+  await check('no page errors, console errors, dialogs or policy violations', async () => {
     assert.deepEqual(problems, []);
   });
   if (SHOTS) {

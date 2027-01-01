@@ -37,6 +37,11 @@ context.on('page', (page) => {
   page.on('pageerror', (e) => problems.push(String(e)));
 });
 
+// Report-only policies included: they block nothing, so nothing else would show a violation.
+await context.addInitScript(() =>
+  addEventListener('securitypolicyviolation', (e) => console.error(`CSP ${e.disposition}: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`)),
+);
+
 const results = [];
 async function check(name, body) {
   const before = new Set(context.pages());
@@ -489,7 +494,7 @@ try {
     await page.close();
   });
 
-  await check('no page errors or console errors', async () => {
+  await check('no page errors, console errors or policy violations', async () => {
     assert.deepEqual(problems, []);
   });
 
