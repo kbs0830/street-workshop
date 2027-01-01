@@ -28,3 +28,4 @@ jobs:
             printf '{"type":"module"}' > target/glue/$lib/package.json
             node bench/run.mjs $lib target/glue/$lib target/wasm32-unknown-unknown/release size
           done
+      - run: node --test "web/test/*.test.ts"
