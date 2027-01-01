@@ -1,4 +1,4 @@
-// Real-browser checks and the save latency measurement. Needs the built glue, a Chrome
+// Real-browser checks of the sync engine, on its test page (lab.html), and the save latency measurement. Needs the built glue, a Chrome
 // and a Playwright that are already on the machine; nothing is installed:
 //   PLAYWRIGHT_DIR=<.../node_modules/playwright> CHROME_PATH=<chrome> node web/e2e/run.mjs
 import assert from 'node:assert/strict';
@@ -78,7 +78,7 @@ const shows = (page, list) =>
 
 async function tab(query, hash = '', value = 'ready') {
   const page = await context.newPage();
-  await page.goto(`${origin}/?${query}${hash}`);
+  await page.goto(`${origin}/lab.html?${query}${hash}`);
   await state(page, value);
   return page;
 }
