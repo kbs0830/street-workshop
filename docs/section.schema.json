@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "street-workshop cross-section (this project's own format, not a standard)",
+  "description": "One street cross-section, left to right. JSON Schema cannot express one more rule the importer checks: the widths may not add up to more than totalCm.",
+  "type": "object",
+  "required": ["format", "version", "totalCm", "segments"],
+  "properties": {
+    "format": { "const": "street-workshop-section" },
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 100 },
+    "totalCm": { "type": "integer", "minimum": 300, "maximum": 10000 },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["kind", "widthCm"],
+        "properties": {
+          "kind": { "enum": ["sidewalk", "car", "bike", "bus-lane", "refuge", "buffer", "bus-bay"] },
+          "widthCm": { "type": "integer", "maximum": 2000 }
+        },
+        "allOf": [
+          { "if": { "properties": { "kind": { "const": "sidewalk" } } }, "then": { "properties": { "widthCm": { "minimum": 150 } } } },
+          { "if": { "properties": { "kind": { "const": "car" } } }, "then": { "properties": { "widthCm": { "minimum": 280 } } } },
+          { "if": { "properties": { "kind": { "const": "bike" } } }, "then": { "properties": { "widthCm": { "minimum": 150 } } } },
+          { "if": { "properties": { "kind": { "const": "bus-lane" } } }, "then": { "properties": { "widthCm": { "minimum": 300 } } } },
+          { "if": { "properties": { "kind": { "const": "refuge" } } }, "then": { "properties": { "widthCm": { "minimum": 100 } } } },
+          { "if": { "properties": { "kind": { "const": "buffer" } } }, "then": { "properties": { "widthCm": { "minimum": 30 } } } },
+          { "if": { "properties": { "kind": { "const": "bus-bay" } } }, "then": { "properties": { "widthCm": { "minimum": 300 } } } }
+        ]
+      }
+    }
+  }
+}
