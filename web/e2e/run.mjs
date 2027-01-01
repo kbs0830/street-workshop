@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createStreetServer } from '../serve.mjs';
+import { visit, watchServer } from './diagnose.mjs';
 
 const { PLAYWRIGHT_DIR, CHROME_PATH } = process.env;
 assert.ok(PLAYWRIGHT_DIR && CHROME_PATH, 'set PLAYWRIGHT_DIR and CHROME_PATH');
@@ -14,6 +15,8 @@ const { chromium } = await import(pathToFileURL(join(PLAYWRIGHT_DIR, 'index.mjs'
 
 const requests = [];
 const server = createStreetServer((req) => requests.push(`${req.url} ${JSON.stringify(req.headers)}`));
+const watch = watchServer(server);
+const loads = [];
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 // A real profile on disk: an off-the-record context would keep IndexedDB in memory.
@@ -36,15 +39,34 @@ context.on('page', (page) => {
 
 const results = [];
 async function check(name, body) {
+  const before = new Set(context.pages());
+  const length = a && (await blocks(a)).length;
   try {
     await body();
     results.push(`ok    ${name}`);
   } catch (error) {
-    results.push(`FAIL  ${name}: ${String(error.message).split('\n')[0]}`);
-    // Do not let one failure leave the main tab offline for the checks after it.
-    if ((await a?.locator('#toggle').textContent()) === '重新連線') await a.click('#toggle');
+    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}`);
+    await recover(before, length).catch((e) => results.push(`        not recovered: ${e.message.split('\n')[0]}`));
     process.exitCode = 1;
   }
+}
+
+/** After a failure: only `a` and `b`, connected and equal, without blocks the check added. */
+async function recover(before, length) {
+  for (const page of context.pages()) if (!before.has(page)) await page.close();
+  if (!a || !b) return;
+  if ((await a.locator('#toggle').textContent()) !== '重新連線') await click(a, 'toggle');
+  await peers(b, 0);
+  await click(a, 'toggle');
+  await peers(a, 1);
+  await converged(a, b);
+  while ((await blocks(a)).length > length) {
+    const now = (await blocks(a)).length;
+    await select(a, now - 1);
+    await click(a, 'delete');
+    await until('the extra block to go', async () => (await blocks(a)).length < now);
+  }
+  await converged(a, b);
 }
 
 const state = (page, value) => page.waitForSelector(`body[data-state="${value}"]`);
@@ -58,7 +80,8 @@ const click = async (page, id) => {
 };
 const select = (page, i) => page.locator('#segments button').nth(i).click();
 const blocks = (page) => page.locator('#segments button').allTextContents();
-const hashOf = (page) => page.getAttribute('body', 'data-hash');
+// Absent while the page is drawing a change, or only a new connection: wait for the next one.
+const hashOf = async (page) => (await page.waitForFunction(() => document.body.dataset.hash, null, { polling: 20 })).jsonValue();
 const text = (page, id) => page.locator(`#${id}`).textContent();
 
 async function until(what, body, ms = 6000) {
@@ -71,14 +94,14 @@ async function until(what, body, ms = 6000) {
 const converged = (a, b) =>
   until('equal hashes', async () => {
     const [x, y] = [await hashOf(a), await hashOf(b)];
-    return x !== null && x === y;
+    return x === y;
   });
 const shows = (page, list) =>
   until(`blocks ${list}`, async () => (await blocks(page)).join() === list.join());
 
 async function tab(query, hash = '', value = 'ready') {
   const page = await context.newPage();
-  await page.goto(`${origin}/lab.html?${query}${hash}`);
+  await visit(page, `${origin}/lab.html?${query}${hash}`, watch, loads);
   await state(page, value);
   return page;
 }
@@ -216,7 +239,7 @@ try {
         globalThis.lost += 1;
       };
     });
-    await e.goto(`${origin}/lab.html?device=e${link}`);
+    await visit(e, `${origin}/lab.html?device=e${link}`, watch, loads);
     await until('lost messages', () => e.evaluate(() => globalThis.lost > 0));
     await e.waitForSelector('body[data-peers="2"]', { timeout: 25_000 });
     await converged(a, e);
@@ -511,6 +534,8 @@ try {
     await page.close();
   }
 } finally {
+  loads.sort((x, y) => x - y);
+  results.push(`time  page loads: n=${loads.length} median ${loads[loads.length >> 1]} max ${loads.at(-1)} ms`);
   console.log(results.join('\n'));
   if (problems.length) console.log(`problems: ${JSON.stringify(problems.slice(0, 5))}`);
   await context.close();
