@@ -1,13 +1,19 @@
 //! Extra conditions for the custom core: merge algebra, hostile counters, limits, decoder.
 
 use crdt_custom::codec::{self, Reject};
-use crdt_custom::{CustomStore, Entry, MAX_COUNTER, MAX_ENTRIES, MAX_KEY, MAX_TEXT_BYTES, Slot};
+use crdt_custom::{
+    CustomStore, DELETE_BIT, Entry, LAMPORT_SHIFT, MAX_COUNTER, MAX_ENTRIES, MAX_KEY, MAX_LAMPORT,
+    MAX_TEXT_BYTES, Slot,
+};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use street_core::testkit::{self, ROOM};
 use street_core::{Error, Store, Street, Val};
 
 type Doc = BTreeMap<String, Entry>;
+
+/// The highest counter a live value may carry.
+const LAST_LIVE: u64 = MAX_LAMPORT << LAMPORT_SHIFT | 0xffff;
 
 /// Few keys, peers and counters, so that ties and reused peer ids are common.
 fn doc() -> impl Strategy<Value = Doc> {
@@ -16,7 +22,10 @@ fn doc() -> impl Strategy<Value = Doc> {
         "[ab]{0,2}".prop_map(Slot::Str),
         Just(Slot::Deleted),
     ];
-    let counter = prop_oneof![8 => 1u64..5, 1 => Just(MAX_COUNTER - 1), 1 => Just(MAX_COUNTER)];
+    // Lamport, delete bit and revision all collide often.
+    let low = (1u64..4, 0u64..2, 0u64..3)
+        .prop_map(|(l, d, r)| (l << LAMPORT_SHIFT) | (d * DELETE_BIT) | r);
+    let counter = prop_oneof![8 => low, 1 => Just(LAST_LIVE - 1), 1 => Just(LAST_LIVE)];
     let entry = (counter, 0u64..3, slot).prop_map(|(counter, peer, slot)| Entry {
         counter,
         peer,
@@ -69,7 +78,7 @@ proptest! {
 
     #[test]
     fn random_bytes_never_panic(data in prop::collection::vec(any::<u8>(), 0..512)) {
-        let mut framed = b"SWC1".to_vec();
+        let mut framed = b"SWC2".to_vec();
         framed.extend_from_slice(&data);
         framed.extend_from_slice(&crc32fast::hash(&framed).to_le_bytes());
         let _ = codec::decode(&data);
@@ -122,15 +131,16 @@ fn same_stamp_different_value_resolves_the_same_way() {
 
 #[test]
 fn writes_advance_past_the_highest_counter_seen() {
-    let theirs: Doc = [("other".into(), entry(1_000, 99, Slot::Int(1)))].into();
+    let seen = 1_000 << LAMPORT_SHIFT;
+    let theirs: Doc = [("other".into(), entry(seen, 99, Slot::Int(1)))].into();
     let mut s = join(&[&theirs]);
     s.put("k", Val::Int(1)).unwrap();
-    assert_eq!(s.raw()["k"].counter, 1_001);
+    assert_eq!(s.raw()["k"].counter, 1_001 << LAMPORT_SHIFT);
 }
 
 #[test]
 fn a_counter_pushed_to_the_limit_freezes_only_its_own_key() {
-    let hostile: Doc = [("total".into(), entry(MAX_COUNTER, u64::MAX, Slot::Int(1)))].into();
+    let hostile: Doc = [("total".into(), entry(LAST_LIVE, u64::MAX, Slot::Int(1)))].into();
     let mut a = join(&[&hostile]);
     let mut b = join(&[&hostile]);
     // Other keys keep working, including repeated writes, and still replicate.
@@ -155,7 +165,7 @@ fn counters_beyond_the_limit_are_refused_without_side_effects() {
     let mut s = CustomStore::new(1);
     s.put("k", Val::Int(1)).unwrap();
     let before = s.raw().clone();
-    for counter in [0, MAX_COUNTER + 1, u64::MAX] {
+    for counter in [0, MAX_COUNTER, MAX_COUNTER + 1, u64::MAX] {
         let bad: Doc = [
             ("a".into(), entry(1, 1, Slot::Int(1))),
             ("k".into(), entry(counter, 1, Slot::Int(2))),
@@ -242,7 +252,7 @@ fn a_write_to_a_full_document_is_reported_and_changes_nothing() {
 #[test]
 fn a_write_to_a_frozen_key_is_reported_and_changes_nothing() {
     let mut s = Street::<CustomStore>::create(ROOM, 2_000, 1);
-    let hostile: Doc = [("total".into(), entry(MAX_COUNTER, u64::MAX, Slot::Int(900)))].into();
+    let hostile: Doc = [("total".into(), entry(LAST_LIVE, u64::MAX, Slot::Int(900)))].into();
     s.store.import(&bytes(&hostile)).unwrap();
     let before = s.store.raw().clone();
     assert_eq!(s.set_total(1_500), Err(Error::Frozen));

@@ -1,11 +1,12 @@
 //! Wire format of the custom core. Every byte here is untrusted on the way in.
 //!
-//! `"SWC1"`, entry count (u32), entries, CRC-32 of everything before it. An entry is
+//! `"SWC2"`, entry count (u32), entries, CRC-32 of everything before it. An entry is
 //! key length (u16), key, counter (u64), peer (u64), tag (u8), value. Keys strictly increase.
 
-use crate::{Entry, MAX_COUNTER, MAX_DOC, MAX_ENTRIES, MAX_KEY, MAX_TEXT_BYTES, Slot};
+use crate::{Entry, MAX_DOC, MAX_ENTRIES, MAX_KEY, MAX_TEXT_BYTES, Slot};
 
-const MAGIC: &[u8; 4] = b"SWC1";
+/// `SWC1` counters had no delete and revision bits.
+const MAGIC: &[u8; 4] = b"SWC2";
 const VERSION_MAGIC: &[u8; 4] = b"SWV1";
 /// Magic, count and checksum.
 pub const FRAME: usize = 12;
@@ -132,9 +133,6 @@ pub fn decode(data: &[u8]) -> Result<Vec<(String, Entry)>, Reject> {
             return Err(Reject::Order);
         }
         let counter = r.u64()?;
-        if !(1..=MAX_COUNTER).contains(&counter) {
-            return Err(Reject::Counter);
-        }
         let peer = r.u64()?;
         let slot = match r.u8()? {
             0 => Slot::Int(i64::from_le_bytes(r.array()?)),
@@ -145,6 +143,9 @@ pub fn decode(data: &[u8]) -> Result<Vec<(String, Entry)>, Reject> {
             2 => Slot::Deleted,
             _ => return Err(Reject::Tag),
         };
+        if !Entry::counter_is_valid(counter, &slot) {
+            return Err(Reject::Counter);
+        }
         out.push((
             key.into(),
             Entry {

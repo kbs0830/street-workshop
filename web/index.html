@@ -2,13 +2,52 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
-<title>WebRTC 本機連線驗證</title>
-<h1>WebRTC 本機連線驗證</h1>
-<p>同一台電腦開兩個分頁。信令走 BroadcastChannel，不連任何外部伺服器。</p>
-<p><button id="edit" type="button">加一段車道</button></p>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>同步引擎驗證頁 · street-workshop</title>
+<link rel="stylesheet" href="style.css">
+<h1>同步引擎驗證頁</h1>
+<p>只用來驗證存檔、加密與同步，不是工作坊的正式介面。信令走 BroadcastChannel，只連得到同一個瀏覽器的分頁。</p>
+<p class="warn">房間連結就是鑰匙：拿到連結的人可以讀、改、刪全部內容。</p>
+<p id="fatal" class="warn" role="alert" hidden></p>
+<p id="save-error" class="warn" role="alert" hidden></p>
+<p><button id="set-aside" type="button" hidden>把打不開的存檔移到旁邊，重新向其他分頁要</button></p>
+<p id="waiting" hidden>還沒拿到這個房間的文件。請讓另一個已經有文件的分頁保持開啟。</p>
+<p id="rejected" role="status"></p>
+<p>
+  <button id="new-room" type="button">開新房間</button>
+  <button id="copy-link" type="button">複製房間連結</button>
+  <button id="toggle" type="button">斷線</button>
+  <span id="peers" role="status"></span>
+</p>
+<div id="street">
+  <div id="segments"></div>
+  <div id="cursors" aria-hidden="true"></div>
+</div>
+<ul id="people" aria-label="其他參與者"></ul>
+<p>
+  <button id="add-car" type="button">加車道</button>
+  <button id="add-walk" type="button">加人行道</button>
+  <button id="wider" type="button">加寬 50</button>
+  <button id="narrower" type="button">縮窄 50</button>
+  <button id="left" type="button">左移</button>
+  <button id="right" type="button">右移</button>
+  <button id="delete" type="button">刪除</button>
+  <button id="undo" type="button" disabled>撤銷</button>
+  <button id="redo" type="button" disabled>重做</button>
+</p>
 <p><label>備註 <input id="note" type="text"></label> <button id="add-note" type="button">加備註</button></p>
-<pre id="status" aria-live="polite"></pre>
-<pre id="view"></pre>
-<script type="module" src="peer.js"></script>
+<p>
+  <button id="export-sealed" type="button">匯出（加密，要用本房間連結開）</button>
+  <button id="export-plain" type="button">匯出（不加密，拿到檔案的人都能讀）</button>
+  <label>匯入 <input id="import" type="file" accept=".sws,.swse"></label>
+</p>
+<p>文件指紋 <code id="hash"></code></p>
+<details><summary>文件內容（除錯用）</summary><pre id="view"></pre></details>
+<h2>本機歷史快照</h2>
+<p id="history"></p>
+<pre id="past"></pre>
+<h2>訊息</h2>
+<pre id="log" aria-live="polite"></pre>
+<script type="module" src="app.ts"></script>
 </html>
