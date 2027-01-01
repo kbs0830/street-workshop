@@ -231,11 +231,14 @@ try {
     const e = await context.newPage();
     await e.addInitScript(() => {
       const post = BroadcastChannel.prototype.postMessage;
-      let first = 0;
+      let first;
       globalThis.lost = 0;
       BroadcastChannel.prototype.postMessage = function (data) {
-        first ||= performance.now();
-        if (performance.now() === first || performance.now() > first + 2000) return post.call(this, data);
+        const now = performance.now();
+        if (first === undefined || now > first + 2000) {
+          first ??= now;
+          return post.call(this, data);
+        }
         globalThis.lost += 1;
       };
     });
