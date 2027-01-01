@@ -136,7 +136,7 @@ node --test "web/test/*.test.ts"       # 加密、連結、切段、游標、存
 PLAYWRIGHT_DIR=… CHROME_PATH=… node web/e2e/run.mjs   # 真瀏覽器，約 1.5 分鐘
 ```
 
-CI 跑 Rust 測試與 Node 單元測試。**真瀏覽器測試不在 CI**：它要 Playwright，本 repo 沒有把它列為依賴。
+CI 跑 Rust 測試、Node 單元測試，另有一個 job 跑真瀏覽器測試（[DEPLOY.md](DEPLOY.md) 第 3 節）。Playwright 只鎖在 `web/e2e/package-lock.json`，頁面本身沒有依賴。
 型別檢查（`web/tsconfig.json`）需要另備 `tsc`，也不在 CI。
 
 ## 8. 量測：一次編輯到 IndexedDB 交易完成
@@ -161,4 +161,4 @@ issue #2 寫的是每次編輯 < 5 ms。量法：點按鈕到追加紀錄的交�
 - 跨裝置、NAT 穿透、Chrome 以外的瀏覽器、手機、5～20 人同時在線。
 - 真的把配額用完：測試是讓寫入丟出 `QuotaExceededError` 模擬（本機 Chrome 的配額覆寫沒有生效）。
 - 斷電時的耐久度；寫到一半整個瀏覽器當掉。
-- 正式部署（靜態主機不會幫忙去型別，屆時需要一個產出 `.js` 的步驟）。
+- 正式部署。產出靜態檔的步驟見 [DEPLOY.md](DEPLOY.md)，還沒有放上任何主機。

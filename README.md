@@ -1,39 +1,64 @@
-# Street Workshop · 零伺服器多人共編公民街道改造白板
+# Street Workshop · 街道改造工作坊
 
-> **Local-first, zero-server collaborative street redesign whiteboard powered by a small Rust CRDT (WASM) and WebRTC.**
->
-> 基於 2027 Local-First 架構與自寫 Rust CRDT（WASM）的多人即時街道改造共創白板——免註冊、斷網照改、P2P 同步、一鍵匯出公民提案共識 PDF。
+繁體中文 · [English](README.en.md)
 
-- **License**: MIT
-- **Target Stack (2027 Standards)**: Rust CRDT (`crates/crdt-custom`, WASM) · Local-First (IndexedDB) · WebRTC / Lightweight Signaling · TypeScript · React 19
-- **Author**: [@kbs0830](https://github.com/kbs0830) · [kbs0830.com](https://kbs0830.com)
+幾個人一起改一條街的斷面、插針留言、比較方案、排序投票，最後印成兩頁 A4 提案書。
+不用註冊，內容只存在自己的瀏覽器，沒有伺服器保存任何東西；斷線時照樣能改。
 
-## Status / 目前進度
+![兩個視窗同時編輯同一條街：左邊選了車道，右邊選了庇護島，兩邊都看得到對方在改哪一塊](docs/images/sync-zh.png)
 
-**Prototype.** What exists today: a workshop page (Traditional Chinese) to edit a street cross-section together, pin hazards, compare up to 4 plans, hold a ranked vote and print a two-page A4 proposal. Rooms are kept in IndexedDB, encrypted with a key held in the URL fragment, and sync over WebRTC between tabs **of one browser**. Connecting different devices and NAT traversal are not built: other devices need an exported room file.
+*兩個視窗開著同一個房間（示範資料）。*
 
-目前是原型。已完成：多人共編街道斷面、插針留言、最多 4 個方案的排序投票、兩頁 A4 提案書，以及底下的同步引擎（IndexedDB 本機存檔、網址 `#key=` 端對端加密、**同一瀏覽器**分頁間的 WebRTC 同步）。跨裝置連線與 NAT 穿透沒有做，別的裝置要用匯出的房間檔。指標的出處、計票規則與列印見 [docs/WORKSHOP.md](docs/WORKSHOP.md)；同步設計、威脅模型與限制見 [docs/SYNC.md](docs/SYNC.md)。
+![兩頁 A4 提案書：改造前後的斷面、指標比較、投票結果與留言](docs/images/a4-zh.png)
 
-執行方式見 [docs/SYNC.md](docs/SYNC.md) 第 7 節。
+*印出來的提案書（示範資料）。*
 
-## Planned features / 規劃中的功能
+## 目前進度
 
-- **True Local-First Architecture** — Every edit is persisted in local IndexedDB via a Rust CRDT (`crates/crdt-custom` compiled to WASM), works offline and merges concurrent edits (between tabs of one browser so far).
-- **Zero-Account Collaborative Rooms** — Share a room link (with optional E2E room key in URL `#fragment` so signaling servers never see content) to co-design a street cross-section, pin hazard notes, and vote on trade-offs with 5–20 residents, planners, or students simultaneously.
-- **Interoperable Street Schema** — This project's own JSON format, with rough indicators from cited sources (people per hour, pedestrian crossing time, refuge island diagnostics) and exports a printable **A4 Consensus Proposal PDF** summarizing all participants' votes and before/after layouts.
+**原型。** 已完成：
 
-## Sync core / 同步核心
+- 多人共編街道斷面，最多比較 4 個方案；插針留言、排序投票。
+- 兩頁 A4 提案書，含改造前後的斷面與估算指標。
+- 中文與英文介面，鍵盤全程可用，320 像素寬不用左右捲動。
+- 房間存在瀏覽器（IndexedDB）並加密，金鑰只在網址的 `#key=` 裡。
 
-Phase 0 實測後採用的候選是 `custom`（`crates/crdt-custom`，每個鍵一個 last-writer-wins 暫存器）。`loro`、`automerge` 兩組 crate 只留作對照量測，沒有通過大小與壞檔兩項門檻。數字、量法與已知限制見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 第 7～9 節。
+## 用之前要知道的限制
 
-## Roadmap / 開發藍圖
+- **只有同一個瀏覽器的分頁會自動同步。** 跨裝置連線與 NAT 穿透沒有做；別的裝置要用匯出的房間檔。
+- **房間連結就是鑰匙。** 拿到連結的人都能讀、改、刪全部內容。提案書上的 QR Code 也含金鑰，印之前會先問。
+- **投票擋不了重複投。** 換瀏覽器或清除資料就能再投，結果適合現場凝聚共識，不能當正式表決。
+- **指標是估算。** 用斷面寬度推估，不是交通量調查，也不能代替設計審查，沒有請交通專業審查過。
+- 只在桌機的 Chrome 測過。**沒有測過**真的手機、真的印表機、Safari、Firefox。
 
-See [GitHub Issues](https://github.com/kbs0830/street-workshop/issues) for phased milestones:
-1. Phase 0: sync core selection (`loro`, `automerge`, `custom`) measured; WebRTC NAT traversal not tested yet
-2. Core Sync Engine: Conflict-free street document schema (segments, pins, votes, presence cursors) + local offline replay tests
-3. Collaborative Workshop UI: Live multi-cursor street editor, hazard pinning, ranked voting & A4 Consensus PDF export
-4. Privacy, E2EE & 2027 Web Standards: Fragment-key E2EE, strict CSP, bilingual `zh-TW`/`en`, WCAG 2.2 AA & `forced-colors`
+## 怎麼用
 
-## License
+需要 Node 24 以上與 Rust（含 `wasm32-unknown-unknown`）。不用安裝任何 npm 套件。
 
-Released under the [MIT License](LICENSE).
+```
+cargo build --release --locked --target wasm32-unknown-unknown -p wasm-custom
+cargo run --locked -p bindgen -- target/wasm32-unknown-unknown/release/wasm_custom.wasm target/glue/custom
+printf '{"type":"module"}' > target/glue/custom/package.json
+node web/serve.mjs          # 印出網址，用瀏覽器打開
+node web/build.mjs          # 要放上靜態主機時：產出 web/dist
+```
+
+使用指南（**情境範例，不是真實案例**）：
+
+1. [學校門口的窄路](docs/guides/school-street.md)：一台電腦投影，大家輪流改
+2. [六車道幹道](docs/guides/bus-corridor.md)：分組各做一個方案，再合起來投票
+3. [市場街](docs/guides/market-street.md)：不能同時到場，用房間檔接力
+
+## 文件
+
+| 文件 | 內容 |
+|---|---|
+| [docs/WORKSHOP.md](docs/WORKSHOP.md) | 指標出處、計票規則、列印、語言與無障礙 |
+| [docs/SYNC.md](docs/SYNC.md) | 存檔、加密、威脅模型、同步 |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | 發布到靜態主機、安全標頭、CI、WebMCP 評估 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 同步核心的選擇與量測 |
+| [docs/section.schema.json](docs/section.schema.json) | 斷面檔格式（本專案自訂） |
+
+同步核心是自寫的小型 Rust CRDT（`crates/crdt-custom`，編成 WASM）。`loro`、`automerge` 兩組 crate 只留作對照量測。
+
+參與方式見 [CONTRIBUTING.md](CONTRIBUTING.md)，進度見 [GitHub Issues](https://github.com/kbs0830/street-workshop/issues)。
+作者 [@kbs0830](https://github.com/kbs0830) · [kbs0830.com](https://kbs0830.com)。以 [MIT 授權](LICENSE)釋出。
