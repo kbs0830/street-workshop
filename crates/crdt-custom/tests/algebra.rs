@@ -124,7 +124,7 @@ fn same_stamp_different_value_resolves_the_same_way() {
 fn writes_advance_past_the_highest_counter_seen() {
     let theirs: Doc = [("other".into(), entry(1_000, 99, Slot::Int(1)))].into();
     let mut s = join(&[&theirs]);
-    s.put("k", Val::Int(1));
+    s.put("k", Val::Int(1)).unwrap();
     assert_eq!(s.raw()["k"].counter, 1_001);
 }
 
@@ -135,15 +135,16 @@ fn a_counter_pushed_to_the_limit_freezes_only_its_own_key() {
     let mut b = join(&[&hostile]);
     // Other keys keep working, including repeated writes, and still replicate.
     for i in 0..3 {
-        a.put("k", Val::Int(i));
+        a.put("k", Val::Int(i)).unwrap();
         assert_eq!(a.entries()["k"], Val::Int(i));
     }
     b.import(&a.snapshot()).unwrap();
     assert_eq!(b.entries()["k"], Val::Int(2));
     // The frozen key cannot be rewritten, but it can be deleted.
-    a.put("total", Val::Int(2_000));
-    assert_eq!(a.entries()["total"], Val::Int(1));
-    a.delete("total");
+    let before = a.raw().clone();
+    assert_eq!(a.put("total", Val::Int(2_000)), Err(Error::Frozen));
+    assert_eq!(a.raw(), &before);
+    a.delete("total").unwrap();
     assert!(!a.entries().contains_key("total"));
     b.import(&a.snapshot()).unwrap();
     assert_eq!(a.raw(), b.raw());
@@ -152,7 +153,7 @@ fn a_counter_pushed_to_the_limit_freezes_only_its_own_key() {
 #[test]
 fn counters_beyond_the_limit_are_refused_without_side_effects() {
     let mut s = CustomStore::new(1);
-    s.put("k", Val::Int(1));
+    s.put("k", Val::Int(1)).unwrap();
     let before = s.raw().clone();
     for counter in [0, MAX_COUNTER + 1, u64::MAX] {
         let bad: Doc = [
@@ -166,35 +167,128 @@ fn counters_beyond_the_limit_are_refused_without_side_effects() {
     }
 }
 
-#[test]
-fn size_limits_hold_for_local_writes_and_imports() {
-    let mut s = CustomStore::new(1);
-    s.put(&"k".repeat(MAX_KEY + 1), Val::Int(1));
-    s.put("k", Val::Str("x".repeat(MAX_TEXT_BYTES + 1)));
-    assert!(s.raw().is_empty());
+/// Whatever was refused, the document still exports, deletes and merges.
+fn still_usable(street: &mut Street<CustomStore>) {
+    let file = street.export_file().unwrap();
+    let mut other = Street::<CustomStore>::join(&street.store.snapshot(), 2).unwrap();
+    if let Some(id) = other.segment_ids().first().cloned() {
+        other.delete_segment(&id).unwrap();
+    }
+    street.import_file(&other.export_file().unwrap()).unwrap();
+    assert_eq!(street.store.raw(), other.store.raw());
+    street.import_file(&file).unwrap();
+    assert_eq!(street.store.raw(), other.store.raw());
+}
 
+/// Fills the document with notes until exactly `free` bytes are left.
+fn leave_free(store: &mut CustomStore, free: usize) {
+    let mut i = 0;
+    loop {
+        let key = format!("note/{i:04}/text");
+        let overhead = codec::entry_len(&key, &Slot::Str(String::new()));
+        let left = crdt_custom::MAX_DOC - store.snapshot().len() - free;
+        // Never leave a remainder too small to hold the next entry.
+        let len = if left > overhead + MAX_TEXT_BYTES {
+            MAX_TEXT_BYTES.min(left - 2 * overhead)
+        } else {
+            left - overhead
+        };
+        store.put(&key, Val::Str("x".repeat(len))).unwrap();
+        if len == left - overhead {
+            break;
+        }
+        i += 1;
+    }
+    assert_eq!(store.snapshot().len(), crdt_custom::MAX_DOC - free);
+}
+
+#[test]
+fn a_too_long_write_is_reported_and_changes_nothing() {
+    let mut s = Street::<CustomStore>::create(ROOM, 2_000, 1);
+    s.add_segment(0, 1, 300).unwrap();
+    let before = s.store.raw().clone();
+    let long = "x".repeat(MAX_TEXT_BYTES + 1);
+    assert_eq!(s.add_note(&long), Err(Error::TooLong));
+    assert_eq!(s.add_pin(1, &long), Err(Error::TooLong));
+    assert_eq!(s.vote(&"p".repeat(MAX_KEY), "A"), Err(Error::TooLong));
+    // Neither half of the note or pin was written.
+    assert_eq!(s.store.raw(), &before);
+    still_usable(&mut s);
+}
+
+#[test]
+fn a_write_to_a_full_document_is_reported_and_changes_nothing() {
+    let mut s = Street::<CustomStore>::create(ROOM, 2_000, 1);
+    let id = s.add_segment(0, 1, 300).unwrap();
+    leave_free(&mut s.store, 0);
+    let before = s.store.raw().clone();
+    assert_eq!(s.vote("p1", "A"), Err(Error::Full));
+    assert_eq!(s.add_segment(0, 1, 300), Err(Error::Full));
+    assert_eq!(s.store.raw(), &before);
+    // An edit that does not grow the document still works, and so does deleting.
+    s.set_width(&id, 400).unwrap();
+    still_usable(&mut s);
+    s.delete_segment(&id).unwrap();
+
+    let mut many = CustomStore::new(1);
+    for i in 0..MAX_ENTRIES {
+        many.put(&format!("{i}"), Val::Int(0)).unwrap();
+    }
+    assert_eq!(many.put("one more", Val::Int(0)), Err(Error::Full));
+    assert_eq!(many.raw().len(), MAX_ENTRIES);
+    assert!(CustomStore::load(&many.snapshot(), 2).is_ok());
+}
+
+#[test]
+fn a_write_to_a_frozen_key_is_reported_and_changes_nothing() {
+    let mut s = Street::<CustomStore>::create(ROOM, 2_000, 1);
+    let hostile: Doc = [("total".into(), entry(MAX_COUNTER, u64::MAX, Slot::Int(900)))].into();
+    s.store.import(&bytes(&hostile)).unwrap();
+    let before = s.store.raw().clone();
+    assert_eq!(s.set_total(1_500), Err(Error::Frozen));
+    // A batch containing the frozen key is refused as a whole.
+    let batch = vec![
+        ("vote/p1".into(), Some(Val::Str("A".into()))),
+        ("total".into(), Some(Val::Int(1_500))),
+    ];
+    assert_eq!(s.store.write(batch), Err(Error::Frozen));
+    assert_eq!(s.store.raw(), &before);
+    s.add_segment(0, 1, 300).unwrap();
+    still_usable(&mut s);
+}
+
+/// Room for the first key of a new segment but not for all three.
+#[test]
+fn an_action_that_only_partly_fits_is_not_applied() {
+    let mut s = Street::<CustomStore>::create(ROOM, 2_000, 1);
+    s.add_segment(0, 1, 300).unwrap();
+    let one_key = codec::entry_len("seg/1-2/k", &Slot::Int(1));
+    leave_free(&mut s.store, 2 * one_key - 1);
+    let before = s.store.raw().clone();
+    assert_eq!(s.add_segment(0, 1, 300), Err(Error::Full));
+    assert_eq!(s.store.raw(), &before);
+    // The space really was enough for one key.
+    s.store.put("seg/1-2/k", Val::Int(1)).unwrap();
+    still_usable(&mut s);
+}
+
+#[test]
+fn imports_over_the_size_limit_are_refused_without_side_effects() {
     let big = |prefix: &str| {
         let mut s = CustomStore::new(1);
         for i in 0..300 {
             s.put(
                 &format!("{prefix}{i}"),
                 Val::Str("x".repeat(MAX_TEXT_BYTES)),
-            );
+            )
+            .unwrap();
         }
         s
     };
     let (mut a, mut b) = (big("a"), big("b"));
-    assert!(a.snapshot().len() <= crdt_custom::MAX_DOC);
     let before = a.raw().clone();
     assert_eq!(a.import(&b.snapshot()), Err(Error::TooLarge));
     assert_eq!(a.raw(), &before);
-
-    let mut many = CustomStore::new(1);
-    for i in 0..=MAX_ENTRIES {
-        many.put(&format!("{i}"), Val::Int(0));
-    }
-    assert_eq!(many.raw().len(), MAX_ENTRIES);
-    assert!(CustomStore::load(&many.snapshot(), 2).is_ok());
 }
 
 /// Tombstones are never collected: record how far a document gets before it is full.
@@ -202,15 +296,15 @@ fn size_limits_hold_for_local_writes_and_imports() {
 fn tombstones_accumulate_until_the_document_is_full() {
     let mut s = Street::<CustomStore>::create(ROOM, 2_000, u64::MAX);
     let mut cycles = 0;
-    loop {
-        let id = s.add_segment(0, 1, 300);
-        if s.segment_ids().is_empty() {
-            break;
+    let refused = loop {
+        match s.add_segment(0, 1, 300) {
+            Ok(id) => s.delete_segment(&id).unwrap(),
+            Err(e) => break e,
         }
-        s.delete_segment(&id);
         cycles += 1;
         assert!(cycles < 100_000);
-    }
+    };
+    assert_eq!(refused, Error::Full);
     let size = s.store.snapshot().len();
     println!(
         "add+delete cycles: {cycles}, entries: {}, bytes: {size}",
@@ -224,12 +318,12 @@ fn tombstones_accumulate_until_the_document_is_full() {
 fn mutated_documents_reach_the_parser_and_stay_usable() {
     let mut source = Street::<CustomStore>::create(ROOM, 3_000, 1);
     for i in 0..20 {
-        source.add_segment(i, (i % 6) as u8, 200);
+        source.add_segment(i, (i % 6) as u8, 200).unwrap();
     }
-    source.add_pin(100, "hazard");
-    source.vote("p1", "A,B");
-    let id = source.add_note("note");
-    source.delete_note(&id);
+    source.add_pin(100, "hazard").unwrap();
+    source.vote("p1", "A,B").unwrap();
+    let id = source.add_note("note").unwrap();
+    source.delete_note(&id).unwrap();
     let good = source.store.snapshot();
 
     let mut x = 0x1234_5678u64;
@@ -265,8 +359,8 @@ fn mutated_documents_reach_the_parser_and_stay_usable() {
         if result.is_ok() {
             // Accepted input must not poison later use.
             let mut s = Street::<CustomStore>::join(&bad, 2).unwrap();
-            s.add_segment(1, 1, 300);
-            s.set_total(1_500);
+            s.add_segment(1, 1, 300).unwrap();
+            s.set_total(1_500).unwrap();
             assert!(s.view().is_legal());
             Street::<CustomStore>::join(&s.store.snapshot(), 3).unwrap();
         }

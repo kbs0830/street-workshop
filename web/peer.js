@@ -15,6 +15,19 @@ let channel = null;
 
 const show = () => (document.getElementById('view').textContent = room?.view_text() ?? '');
 const send = (data) => channel?.readyState === 'open' && channel.send(data);
+const reasons = { TooLong: '文字太長', Full: '文件已滿', Frozen: '這一項停在計數上限，改不動' };
+// A refused write throws and leaves the document as it was.
+function write(action) {
+  if (!room) return;
+  try {
+    action();
+  } catch (error) {
+    log(`寫入失敗：${reasons[error.message] ?? error.message}`);
+    return;
+  }
+  send(room.snapshot());
+  show();
+}
 
 function connect() {
   connection = new RTCPeerConnection({ iceServers: [] });
@@ -32,8 +45,13 @@ function attach(next) {
   };
   channel.onmessage = ({ data }) => {
     const bytes = new Uint8Array(data);
-    if (room) room.import(bytes);
-    else room = Room.join(bytes, me);
+    try {
+      if (room) room.import(bytes);
+      else room = Room.join(bytes, me);
+    } catch (error) {
+      log(`匯入失敗：${error.message}`);
+      return;
+    }
     log(`received ${bytes.length} bytes`);
     show();
   };
@@ -57,12 +75,8 @@ signals.onmessage = async ({ data }) => {
   }
 };
 
-document.getElementById('edit').onclick = () => {
-  if (!room) return;
-  room.add_segment(0, 1, 300);
-  send(room.snapshot());
-  show();
-};
+document.getElementById('edit').onclick = () => write(() => room.add_segment(0, 1, 300));
+document.getElementById('add-note').onclick = () => write(() => room.add_note(document.getElementById('note').value));
 
 // The first tab creates the room (?host), the second one asks to join.
 if (new URLSearchParams(location.search).has('host')) {

@@ -18,16 +18,20 @@ impl Store for AutomergeStore {
             .map_err(|_| Error::Corrupt)
     }
 
-    fn put(&mut self, key: &str, value: Val) {
-        let value: ScalarValue = match value {
-            Val::Int(i) => ScalarValue::Int(i),
-            Val::Str(s) => ScalarValue::Str(s.into()),
-        };
-        self.0.put(ROOT, key, value).expect("root map");
-    }
-
-    fn delete(&mut self, key: &str) {
-        self.0.delete(ROOT, key).expect("root map");
+    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
+        for (key, value) in changes {
+            match value {
+                Some(value) => {
+                    let value: ScalarValue = match value {
+                        Val::Int(i) => ScalarValue::Int(i),
+                        Val::Str(s) => ScalarValue::Str(s.into()),
+                    };
+                    self.0.put(ROOT, key, value).expect("root map");
+                }
+                None => self.0.delete(ROOT, key).expect("root map"),
+            }
+        }
+        Ok(())
     }
 
     fn entries(&self) -> Entries {

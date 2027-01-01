@@ -41,42 +41,44 @@ fn pick(list: &[String], i: usize) -> Option<String> {
 pub fn apply<S: Store>(street: &mut Street<S>, op: &Op) {
     const RANKINGS: [&str; 6] = ["A", "B", "A,B", "B,A", "A,A,B", ""];
     match *op {
-        Op::Add(at, kind, width) => drop(street.add_segment(at, kind, width)),
+        Op::Add(at, kind, width) => drop(street.add_segment(at, kind, width).expect("write")),
         Op::Move(i, to) => {
             if let Some(id) = pick(&street.segment_ids(), i) {
-                street.move_segment(&id, to);
+                street.move_segment(&id, to).expect("write");
             }
         }
         Op::Width(i, w) => {
             if let Some(id) = pick(&street.segment_ids(), i) {
-                street.set_width(&id, w);
+                street.set_width(&id, w).expect("write");
             }
         }
         Op::Delete(i) => {
             if let Some(id) = pick(&street.segment_ids(), i) {
-                street.delete_segment(&id);
+                street.delete_segment(&id).expect("write");
             }
         }
-        Op::Total(t) => street.set_total(t),
-        Op::Vote(p, r) => street.vote(&format!("p{p}"), RANKINGS[usize::from(r) % 6]),
-        Op::Pin(at) => drop(street.add_pin(at, "hazard")),
+        Op::Total(t) => street.set_total(t).expect("write"),
+        Op::Vote(p, r) => street
+            .vote(&format!("p{p}"), RANKINGS[usize::from(r) % 6])
+            .expect("write"),
+        Op::Pin(at) => drop(street.add_pin(at, "hazard").expect("write")),
         Op::Unpin(i) => {
             let ids: Vec<_> = street.view().pins.into_keys().collect();
             if let Some(id) = pick(&ids, i) {
-                street.delete_pin(&id);
+                street.delete_pin(&id).expect("write");
             }
         }
-        Op::Note(t) => drop(street.add_note(&format!("note {t}"))),
+        Op::Note(t) => drop(street.add_note(&format!("note {t}")).expect("write")),
         Op::EditNote(i, t) => {
             let ids: Vec<_> = street.view().notes.into_keys().collect();
             if let Some(id) = pick(&ids, i) {
-                street.edit_note(&id, &format!("edit {t}"));
+                street.edit_note(&id, &format!("edit {t}")).expect("write");
             }
         }
         Op::DeleteNote(i) => {
             let ids: Vec<_> = street.view().notes.into_keys().collect();
             if let Some(id) = pick(&ids, i) {
-                street.delete_note(&id);
+                street.delete_note(&id).expect("write");
             }
         }
     }
@@ -177,26 +179,26 @@ fn two_with_segments<S: Store>() -> (Street<S>, Street<S>, Vec<String>) {
 
 pub fn concurrent_move_does_not_duplicate<S: Store>() {
     let (mut a, mut b, ids) = two_with_segments::<S>();
-    a.move_segment(&ids[0], 2);
-    b.move_segment(&ids[0], 1);
+    a.move_segment(&ids[0], 2).expect("write");
+    b.move_segment(&ids[0], 1).expect("write");
     sync(&mut a, &mut b);
     assert_eq!(a.segment_ids().len(), 3);
 }
 
 pub fn delete_beats_concurrent_resize_and_move<S: Store>() {
     let (mut a, mut b, ids) = two_with_segments::<S>();
-    a.delete_segment(&ids[1]);
-    b.set_width(&ids[1], 500);
-    b.move_segment(&ids[1], 0);
+    a.delete_segment(&ids[1]).expect("write");
+    b.set_width(&ids[1], 500).expect("write");
+    b.move_segment(&ids[1], 0).expect("write");
     sync(&mut a, &mut b);
     assert_eq!(a.segment_ids(), vec![ids[0].clone(), ids[2].clone()]);
 }
 
 pub fn one_vote_per_participant<S: Store>() {
     let (mut a, mut b, _) = two_with_segments::<S>();
-    a.vote("p1", "A,B,A");
-    a.vote("p2", "B");
-    b.vote("p1", "B,A");
+    a.vote("p1", "A,B,A").expect("write");
+    a.vote("p2", "B").expect("write");
+    b.vote("p1", "B,A").expect("write");
     sync(&mut a, &mut b);
     let votes = a.view().votes;
     assert_eq!(votes.len(), 2);
@@ -206,20 +208,20 @@ pub fn one_vote_per_participant<S: Store>() {
 /// Same user edits, with and without a sync (and a redraw) in the middle.
 fn run_history<S: Store>(write_back: bool, sync_early: bool) -> View {
     let (mut a, mut b, ids) = two_with_segments::<S>();
-    a.set_total(900);
-    a.set_width(&ids[0], 600);
+    a.set_total(900).expect("write");
+    a.set_width(&ids[0], 600).expect("write");
     if sync_early {
         sync(&mut a, &mut b);
     }
     if write_back {
         // The rejected design: store the normalised widths.
         for s in a.view().segments {
-            a.set_width(&s.id, s.width);
+            a.set_width(&s.id, s.width).expect("write");
         }
     }
-    b.set_total(2_000);
+    b.set_total(2_000).expect("write");
     sync(&mut a, &mut b);
-    a.set_total(2_000);
+    a.set_total(2_000).expect("write");
     sync(&mut a, &mut b);
     a.view()
 }
@@ -238,7 +240,7 @@ pub fn derived_normalisation_ignores_history<S: Store>() {
 
 pub fn offline_file_round_trip_and_rejections<S: Store>() {
     let (mut a, mut b, ids) = two_with_segments::<S>();
-    a.set_width(&ids[0], 333);
+    a.set_width(&ids[0], 333).expect("write");
     let good = a.export_file().unwrap();
     b.import_file(&good).unwrap();
     assert_eq!(state(&a), state(&b));
@@ -265,15 +267,20 @@ pub fn offline_file_round_trip_and_rejections<S: Store>() {
 
 pub fn hostile_values_stay_legal<S: Store>() {
     let mut s = Street::<S>::create(ROOM, 2_000, 1);
-    s.store.put("total", Val::Int(i64::MIN));
+    s.store.put("total", Val::Int(i64::MIN)).expect("write");
     for (i, position) in ["", "0", "V0", "V", "V"].into_iter().enumerate() {
-        s.store.put(&format!("seg/x{i}/k"), Val::Int(1));
-        s.store.put(&format!("seg/x{i}/w"), Val::Int(i64::MAX));
         s.store
-            .put(&format!("seg/x{i}/p"), Val::Str(position.into()));
+            .put(&format!("seg/x{i}/k"), Val::Int(1))
+            .expect("write");
+        s.store
+            .put(&format!("seg/x{i}/w"), Val::Int(i64::MAX))
+            .expect("write");
+        s.store
+            .put(&format!("seg/x{i}/p"), Val::Str(position.into()))
+            .expect("write");
     }
     s.store.commit();
-    s.add_segment(1, 1, 300);
+    s.add_segment(1, 1, 300).expect("write");
     assert!(s.view().is_legal());
 }
 

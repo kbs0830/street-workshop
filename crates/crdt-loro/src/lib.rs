@@ -23,19 +23,21 @@ impl Store for LoroStore {
         Ok(store)
     }
 
-    fn put(&mut self, key: &str, value: Val) {
-        let value: LoroValue = match value {
-            Val::Int(i) => i.into(),
-            Val::Str(s) => s.into(),
-        };
-        self.0
-            .get_map("s")
-            .insert(key, value)
-            .expect("attached map");
-    }
-
-    fn delete(&mut self, key: &str) {
-        self.0.get_map("s").delete(key).expect("attached map");
+    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
+        let map = self.0.get_map("s");
+        for (key, value) in changes {
+            match value {
+                Some(value) => {
+                    let value: LoroValue = match value {
+                        Val::Int(i) => i.into(),
+                        Val::Str(s) => s.into(),
+                    };
+                    map.insert(&key, value).expect("attached map");
+                }
+                None => map.delete(&key).expect("attached map"),
+            }
+        }
+        Ok(())
     }
 
     fn entries(&self) -> Entries {

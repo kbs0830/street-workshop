@@ -29,6 +29,12 @@ pub enum Error {
     WrongLibrary,
     WrongRoom,
     Corrupt,
+    /// A key or string is over the store's length limit.
+    TooLong,
+    /// The document has no room for the write.
+    Full,
+    /// The key sits at the counter limit and this write cannot beat it.
+    Frozen,
 }
 
 /// What a CRDT library has to provide.
@@ -37,8 +43,14 @@ pub trait Store: Sized {
     const LIBRARY: u8;
     fn new(peer: u64) -> Self;
     fn load(snapshot: &[u8], peer: u64) -> Result<Self, Error>;
-    fn put(&mut self, key: &str, value: Val);
-    fn delete(&mut self, key: &str);
+    /// Applies every change (`None` deletes the key) or, on error, none of them.
+    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error>;
+    fn put(&mut self, key: &str, value: Val) -> Result<(), Error> {
+        self.write(vec![(key.into(), Some(value))])
+    }
+    fn delete(&mut self, key: &str) -> Result<(), Error> {
+        self.write(vec![(key.into(), None)])
+    }
     fn entries(&self) -> Entries;
     fn commit(&mut self);
     fn snapshot(&mut self) -> Vec<u8>;
@@ -58,11 +70,19 @@ impl<S: Store> Street<S> {
     pub fn create(room: u64, total_cm: u32, peer: u64) -> Self {
         let mut street = Self::wrap(S::new(peer), peer);
         street
-            .store
-            .put("meta/room", Val::Str(format!("{room:016x}")));
-        street.store.put("total", Val::Int(total_cm.into()));
-        street.store.commit();
+            .write(vec![
+                set("meta/room", Val::Str(format!("{room:016x}"))),
+                set("total", Val::Int(total_cm.into())),
+            ])
+            .expect("two short entries fit an empty document");
         street
+    }
+
+    /// One user action: all of its keys change, or none do.
+    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
+        self.store.write(changes)?;
+        self.store.commit();
+        Ok(())
     }
 
     /// `peer` must be unique per editing session.
@@ -106,16 +126,15 @@ impl<S: Store> Street<S> {
         position::between(before, after, self.peer)
     }
 
-    pub fn add_segment(&mut self, at: usize, kind: u8, width_cm: u32) -> String {
+    pub fn add_segment(&mut self, at: usize, kind: u8, width_cm: u32) -> Result<String, Error> {
         let position = self.position_at(at, None);
         let id = self.next_id();
-        self.store
-            .put(&format!("seg/{id}/k"), Val::Int(kind.into()));
-        self.store
-            .put(&format!("seg/{id}/w"), Val::Int(width_cm.into()));
-        self.store.put(&format!("seg/{id}/p"), Val::Str(position));
-        self.store.commit();
-        id
+        self.write(vec![
+            set(format!("seg/{id}/k"), Val::Int(kind.into())),
+            set(format!("seg/{id}/w"), Val::Int(width_cm.into())),
+            set(format!("seg/{id}/p"), Val::Str(position)),
+        ])?;
+        Ok(id)
     }
 
     /// Ids in display order, including the ones that currently overflow the street.
@@ -130,81 +149,81 @@ impl<S: Store> Street<S> {
         self.segment_ids().iter().any(|s| s == id)
     }
 
-    pub fn move_segment(&mut self, id: &str, to: usize) {
-        if self.has_segment(id) {
-            let position = self.position_at(to, Some(id));
-            self.store.put(&format!("seg/{id}/p"), Val::Str(position));
-            self.store.commit();
+    /// Editing something that no longer exists does nothing and is not an error.
+    pub fn move_segment(&mut self, id: &str, to: usize) -> Result<(), Error> {
+        if !self.has_segment(id) {
+            return Ok(());
         }
+        let position = self.position_at(to, Some(id));
+        self.write(vec![set(format!("seg/{id}/p"), Val::Str(position))])
     }
 
-    pub fn set_width(&mut self, id: &str, width_cm: u32) {
-        if self.has_segment(id) {
-            self.store
-                .put(&format!("seg/{id}/w"), Val::Int(width_cm.into()));
-            self.store.commit();
+    pub fn set_width(&mut self, id: &str, width_cm: u32) -> Result<(), Error> {
+        if !self.has_segment(id) {
+            return Ok(());
         }
+        self.write(vec![set(format!("seg/{id}/w"), Val::Int(width_cm.into()))])
     }
 
-    pub fn delete_segment(&mut self, id: &str) {
-        self.delete_keys("seg", id, &["k", "w", "p"]);
+    pub fn delete_segment(&mut self, id: &str) -> Result<(), Error> {
+        self.delete_keys("seg", id, &["k", "w", "p"])
     }
 
-    fn delete_keys(&mut self, prefix: &str, id: &str, fields: &[&str]) {
-        for field in fields {
-            self.store.delete(&format!("{prefix}/{id}/{field}"));
-        }
-        self.store.commit();
+    fn delete_keys(&mut self, prefix: &str, id: &str, fields: &[&str]) -> Result<(), Error> {
+        self.write(
+            fields
+                .iter()
+                .map(|field| (format!("{prefix}/{id}/{field}"), None))
+                .collect(),
+        )
     }
 
-    pub fn set_total(&mut self, total_cm: u32) {
-        self.store.put("total", Val::Int(total_cm.into()));
-        self.store.commit();
+    pub fn set_total(&mut self, total_cm: u32) -> Result<(), Error> {
+        self.write(vec![set("total", Val::Int(total_cm.into()))])
     }
 
     /// One register per participant, so voting again replaces the earlier vote.
-    pub fn vote(&mut self, participant: &str, ranking: &str) {
-        self.store
-            .put(&format!("vote/{participant}"), Val::Str(ranking.into()));
-        self.store.commit();
+    pub fn vote(&mut self, participant: &str, ranking: &str) -> Result<(), Error> {
+        self.write(vec![set(
+            format!("vote/{participant}"),
+            Val::Str(ranking.into()),
+        )])
     }
 
-    pub fn add_pin(&mut self, at_cm: u32, text: &str) -> String {
+    pub fn add_pin(&mut self, at_cm: u32, text: &str) -> Result<String, Error> {
         let id = self.next_id();
-        self.store
-            .put(&format!("pin/{id}/at"), Val::Int(at_cm.into()));
-        self.store
-            .put(&format!("pin/{id}/text"), Val::Str(text.into()));
-        self.store.commit();
-        id
+        self.write(vec![
+            set(format!("pin/{id}/at"), Val::Int(at_cm.into())),
+            set(format!("pin/{id}/text"), Val::Str(text.into())),
+        ])?;
+        Ok(id)
     }
 
-    pub fn delete_pin(&mut self, id: &str) {
-        self.delete_keys("pin", id, &["at", "text"]);
+    pub fn delete_pin(&mut self, id: &str) -> Result<(), Error> {
+        self.delete_keys("pin", id, &["at", "text"])
     }
 
-    pub fn add_note(&mut self, text: &str) -> String {
+    pub fn add_note(&mut self, text: &str) -> Result<String, Error> {
         let id = self.next_id();
-        self.store.put(
-            &format!("note/{id}/by"),
-            Val::Str(format!("{:x}", self.peer)),
-        );
-        self.store
-            .put(&format!("note/{id}/text"), Val::Str(text.into()));
-        self.store.commit();
-        id
+        self.write(vec![
+            set(
+                format!("note/{id}/by"),
+                Val::Str(format!("{:x}", self.peer)),
+            ),
+            set(format!("note/{id}/text"), Val::Str(text.into())),
+        ])?;
+        Ok(id)
     }
 
-    pub fn edit_note(&mut self, id: &str, text: &str) {
-        if self.store.entries().contains_key(&format!("note/{id}/by")) {
-            self.store
-                .put(&format!("note/{id}/text"), Val::Str(text.into()));
-            self.store.commit();
+    pub fn edit_note(&mut self, id: &str, text: &str) -> Result<(), Error> {
+        if !self.store.entries().contains_key(&format!("note/{id}/by")) {
+            return Ok(());
         }
+        self.write(vec![set(format!("note/{id}/text"), Val::Str(text.into()))])
     }
 
-    pub fn delete_note(&mut self, id: &str) {
-        self.delete_keys("note", id, &["by", "text"]);
+    pub fn delete_note(&mut self, id: &str) -> Result<(), Error> {
+        self.delete_keys("note", id, &["by", "text"])
     }
 
     /// Offline export file.
@@ -224,6 +243,10 @@ impl<S: Store> Street<S> {
         }
         self.store.import(payload)
     }
+}
+
+fn set(key: impl Into<String>, value: Val) -> (String, Option<Val>) {
+    (key.into(), Some(value))
 }
 
 fn room_of(entries: &Entries) -> u64 {

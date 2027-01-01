@@ -97,24 +97,6 @@ impl CustomStore {
         Ok(())
     }
 
-    /// A local write is a merge of one entry newer than everything seen.
-    fn write(&mut self, key: &str, slot: Slot) {
-        let old = self.map.get(key);
-        let counter = if self.clock < MAX_COUNTER {
-            self.clock + 1
-        } else {
-            // The clock was pushed to the limit: only order this key against itself.
-            old.map_or(1, |e| (e.counter + 1).min(MAX_COUNTER))
-        };
-        let entry = Entry {
-            counter,
-            peer: self.peer,
-            slot,
-        };
-        // A full document refuses the write.
-        let _ = self.merge(vec![(key.into(), entry)]);
-    }
-
     /// The whole state, tombstones included.
     pub fn raw(&self) -> &BTreeMap<String, Entry> {
         &self.map
@@ -139,22 +121,40 @@ impl Store for CustomStore {
         Ok(store)
     }
 
-    fn put(&mut self, key: &str, value: Val) {
-        let slot = match value {
-            Val::Int(i) => Slot::Int(i),
-            Val::Str(s) if s.len() <= MAX_TEXT_BYTES => Slot::Str(s),
-            Val::Str(_) => return,
-        };
-        if key.len() <= MAX_KEY {
-            self.write(key, slot);
+    /// A local write is a merge of entries newer than everything seen.
+    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
+        let mut batch = BTreeMap::new();
+        for (key, value) in changes {
+            let old = self.map.get(&key);
+            let slot = match value {
+                // Only what has been seen can be deleted, so unknown keys leave no tombstone.
+                None if old.is_none_or(|e| e.slot == Slot::Deleted) => continue,
+                None => Slot::Deleted,
+                Some(Val::Int(i)) => Slot::Int(i),
+                Some(Val::Str(s)) if s.len() <= MAX_TEXT_BYTES => Slot::Str(s),
+                Some(Val::Str(_)) => return Err(Error::TooLong),
+            };
+            if key.len() > MAX_KEY {
+                return Err(Error::TooLong);
+            }
+            let counter = if self.clock < MAX_COUNTER {
+                self.clock + 1
+            } else {
+                // The clock was pushed to the limit: only order this key against itself.
+                old.map_or(1, |e| (e.counter + 1).min(MAX_COUNTER))
+            };
+            let entry = Entry {
+                counter,
+                peer: self.peer,
+                slot,
+            };
+            if old.is_some_and(|e| entry.rank() < e.rank()) {
+                return Err(Error::Frozen);
+            }
+            batch.insert(key, entry);
         }
-    }
-
-    fn delete(&mut self, key: &str) {
-        // Only what has been seen can be deleted, so unknown keys leave no tombstone.
-        if self.map.get(key).is_some_and(|e| e.slot != Slot::Deleted) {
-            self.write(key, Slot::Deleted);
-        }
+        self.merge(batch.into_iter().collect())
+            .map_err(|_| Error::Full)
     }
 
     fn entries(&self) -> Entries {
