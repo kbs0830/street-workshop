@@ -1,6 +1,7 @@
 // Two tabs of one browser connect over WebRTC and sync the CRDT document.
 // No STUN, no TURN, no signalling server: this proves nothing about NAT traversal.
-const lib = new URLSearchParams(location.search).get('lib') === 'automerge' ? 'automerge' : 'loro';
+const wanted = new URLSearchParams(location.search).get('lib');
+const lib = ['automerge', 'custom'].includes(wanted) ? wanted : 'loro';
 const { default: init, Room } = await import(`/glue/${lib}/wasm_${lib}.js`);
 await init({ module_or_path: new URL(`/glue/${lib}/wasm_${lib}_bg.wasm`, location.href) });
 

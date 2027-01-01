@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm' };
-const route = /^\/(?:(index\.html|peer\.js)|glue\/(loro|automerge)\/(wasm_(?:loro|automerge)(?:_bg\.wasm|\.js)))$/;
+const route = /^\/(?:(index\.html|peer\.js)|glue\/(loro|automerge|custom)\/(wasm_(?:loro|automerge|custom)(?:_bg\.wasm|\.js)))$/;
 
 createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;

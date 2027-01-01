@@ -21,9 +21,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked --target wasm32-unknown-unknown -p wasm-loro -p wasm-automerge
+      - run: cargo build --release --locked --target wasm32-unknown-unknown -p wasm-loro -p wasm-automerge -p wasm-custom
       - run: |
-          for lib in loro automerge; do
+          for lib in loro automerge custom; do
             cargo run --locked -p bindgen -- target/wasm32-unknown-unknown/release/wasm_$lib.wasm target/glue/$lib
             printf '{"type":"module"}' > target/glue/$lib/package.json
             node bench/run.mjs $lib target/glue/$lib target/wasm32-unknown-unknown/release size

@@ -12,6 +12,7 @@ publish = false
 street-core = { path = "crates/street-core" }
 crdt-loro = { path = "crates/crdt-loro" }
 crdt-automerge = { path = "crates/crdt-automerge" }
+crdt-custom = { path = "crates/crdt-custom" }
 crc32fast = "1.5"
 loro = "1.21.4"
 automerge = "0.13.0"

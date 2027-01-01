@@ -280,6 +280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crdt-custom"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "proptest",
+ "street-core",
+]
+
+[[package]]
 name = "crdt-loro"
 version = "0.1.0"
 dependencies = [
@@ -1995,6 +2004,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-custom"
+version = "0.1.0"
+dependencies = [
+ "crdt-custom",
+ "street-core",
+ "wasm-bindgen",
 ]
 
 [[package]]

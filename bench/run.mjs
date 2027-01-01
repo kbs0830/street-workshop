@@ -1,4 +1,4 @@
-// Phase 0 measurements. Usage: node bench/run.mjs loro|automerge <bindgen-dir> <cargo-release-dir> size|merge|fuzz
+// Phase 0 measurements. Usage: node bench/run.mjs loro|automerge|custom <bindgen-dir> <cargo-release-dir> size|merge|fuzz
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -107,6 +107,10 @@ function fixLoroTable(table) {
 
 function fixLibraryChecksum(payload) {
   const out = Buffer.from(payload);
+  if (lib === 'custom') {
+    if (out.length >= 4) out.writeUInt32LE(crc32(out.subarray(0, -4)), out.length - 4);
+    return out;
+  }
   if (lib === 'loro') {
     for (let at = 22; at + 4 <= out.length; ) {
       const next = at + 4 + out.readUInt32LE(at);
@@ -155,9 +159,9 @@ async function fuzz() {
       if (!fixLibraryChecksum(broken).equals(payload)) throw new Error('inner checksum fix-up is wrong');
     }
   }
-  if (lib === 'automerge') {
+  if (lib === 'automerge' || lib === 'custom') {
     const broken = Buffer.from(payload);
-    broken[4] ^= 0xff;
+    broken[lib === 'custom' ? broken.length - 1 : 4] ^= 0xff;
     if (!fixLibraryChecksum(broken).equals(payload)) throw new Error('checksum fix-up is wrong');
   }
   let x = 0x12345678;
@@ -179,9 +183,15 @@ async function fuzz() {
     flippedFixed: () => withHeader(good, fixLibraryChecksum(flip(payload))),
     random: () => withHeader(good, Buffer.from(Array.from({ length: next(4096) }, () => next(256)))),
     oversize: () => Buffer.alloc(2 * 1024 * 1024 + 1 + next(1024)),
+    // Added in round 2 for every candidate: a length or count field claiming 4 GiB.
+    hugeLengths: () => {
+      const out = Buffer.from(payload);
+      out.writeUInt32LE(0xffffffff, next(out.length - 3));
+      return withHeader(good, fixLibraryChecksum(out));
+    },
   };
   const plan = [['truncatedFile', 200], ['flippedFile', 200], ['truncatedPayload', 300],
-    ['flippedFixed', 1500], ['random', 200], ['oversize', 10]];
+    ['flippedFixed', 1500], ['random', 200], ['oversize', 10], ['hugeLengths', 300]];
   const report = {};
   let peakMiB = 0;
   const trapMessages = new Set();
@@ -191,7 +201,8 @@ async function fuzz() {
   };
   let room = await fresh();
   for (const [kind, count] of plan) {
-    const tally = (report[kind] = { n: count, ok: 0, error: 0, trap: 0 });
+    // `errors` names the rejection: "Corrupt" means the file header passed and the library parsed it.
+    const tally = (report[kind] = { n: count, ok: 0, error: 0, trap: 0, errors: {} });
     for (let i = 0; i < count; i++) {
       const input = kinds[kind]();
       try {
@@ -206,7 +217,10 @@ async function fuzz() {
           trapMessages.add(`${e.constructor.name}: ${e.message}`.slice(0, 120));
           peakMiB = Math.max(peakMiB, memory.buffer.byteLength / 2 ** 20);
           room = await fresh();
-        } else tally.error++;
+        } else {
+          tally.error++;
+          tally.errors[e.message] = (tally.errors[e.message] ?? 0) + 1;
+        }
       }
       peakMiB = Math.max(peakMiB, memory.buffer.byteLength / 2 ** 20);
     }
