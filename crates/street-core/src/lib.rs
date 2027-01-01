@@ -14,6 +14,14 @@ pub use history::Reverted;
 use std::collections::BTreeMap;
 pub use view::View;
 
+/// The plan id of the street as it is today. Candidate plans have ids of their own.
+pub const BASE: &str = "";
+/// Deleting these hides a segment. Its plan field stays, which nobody sees.
+const SEGMENT_FIELDS: [&str; 3] = ["k", "w", "p"];
+
+/// Keys to write; `None` deletes.
+type Changes = Vec<(String, Option<Val>)>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Val {
     Int(i64),
@@ -99,15 +107,21 @@ impl<S: Store> Street<S> {
         street
     }
 
-    /// One user action: all of its keys change, or none do.
-    fn write(&mut self, changes: Vec<(String, Option<Val>)>) -> Result<(), Error> {
-        let before: Vec<_> = changes
+    /// What the keys of `changes` hold now.
+    fn before(&self, changes: &Changes) -> Vec<(String, Option<Val>, Option<Stamp>)> {
+        let entries = self.store.entries();
+        changes
             .iter()
-            .map(|(k, _)| (k.clone(), self.store.get(k), self.store.stamp(k)))
-            .collect();
+            .map(|(k, _)| (k.clone(), entries.get(k).cloned(), self.store.stamp(k)))
+            .collect()
+    }
+
+    /// One user action: all of its keys change, or none do.
+    fn write(&mut self, changes: Changes) -> Result<(), Error> {
+        let before = self.before(&changes);
         self.store.write(changes)?;
         self.store.commit();
-        self.history.record(&self.store, before);
+        self.history.record(&self.store, before, Vec::new());
         Ok(())
     }
 
@@ -119,7 +133,8 @@ impl<S: Store> Street<S> {
     ) -> Result<(), Error> {
         self.store.write(changes)?;
         self.store.commit();
-        self.history.record_creation(format!("{item}/r"));
+        self.history
+            .record(&self.store, Vec::new(), vec![format!("{item}/r")]);
         Ok(())
     }
 
@@ -127,6 +142,13 @@ impl<S: Store> Street<S> {
     fn touch(&self, prefix: &str, id: &str, changes: &mut Vec<(String, Option<Val>)>) {
         if !id.starts_with(&format!("{:x}-", self.peer)) {
             changes.push(set(format!("{prefix}/{id}/t/{:x}", self.peer), Val::Int(1)));
+        }
+    }
+
+    /// Editing what a plan contains counts as editing the plan.
+    fn touch_plan(&self, plan: &str, changes: &mut Vec<(String, Option<Val>)>) {
+        if plan != BASE {
+            self.touch("plan", plan, changes);
         }
     }
 
@@ -175,9 +197,9 @@ impl<S: Store> Street<S> {
         format!("{:x}-{}", self.peer, self.counter)
     }
 
-    /// Position for an item placed before index `at` of the ordered list, ignoring `skip`.
-    fn position_at(&self, at: usize, skip: Option<&str>) -> String {
-        let order = view::order(&self.store.entries());
+    /// Position for an item placed before index `at` of a plan's ordered list, ignoring `skip`.
+    fn position_at(&self, plan: &str, at: usize, skip: Option<&str>) -> String {
+        let order = view::order(&self.store.entries(), plan);
         let others: Vec<_> = order
             .iter()
             .filter(|s| Some(s.id.as_str()) != skip)
@@ -191,62 +213,145 @@ impl<S: Store> Street<S> {
     }
 
     pub fn add_segment(&mut self, at: usize, kind: u8, width_cm: u32) -> Result<String, Error> {
-        let position = self.position_at(at, None);
+        self.add_segment_in(BASE, at, kind, width_cm)
+    }
+
+    /// Adds to a plan, or to the existing street with `BASE`.
+    pub fn add_segment_in(
+        &mut self,
+        plan: &str,
+        at: usize,
+        kind: u8,
+        width_cm: u32,
+    ) -> Result<String, Error> {
+        let position = self.position_at(plan, at, None);
         let id = self.next_id();
-        self.create_item(
-            &format!("seg/{id}"),
-            vec![
-                set(format!("seg/{id}/k"), Val::Int(kind.into())),
-                set(format!("seg/{id}/w"), Val::Int(width_cm.into())),
-                set(format!("seg/{id}/p"), Val::Str(position)),
-            ],
-        )?;
+        let mut changes = segment_keys(&id, plan, kind, width_cm, position);
+        self.touch_plan(plan, &mut changes);
+        self.create_item(&format!("seg/{id}"), changes)?;
         Ok(id)
     }
 
     /// Ids in display order, including the ones that currently overflow the street.
     pub fn segment_ids(&self) -> Vec<String> {
-        view::order(&self.store.entries())
+        self.segment_ids_in(BASE)
+    }
+
+    pub fn segment_ids_in(&self, plan: &str) -> Vec<String> {
+        view::order(&self.store.entries(), plan)
             .into_iter()
             .map(|s| s.id)
             .collect()
     }
 
-    fn has_segment(&self, id: &str) -> bool {
-        self.segment_ids().iter().any(|s| s == id)
+    /// The plan a visible segment belongs to.
+    fn plan_of(&self, id: &str) -> Option<String> {
+        view::segments(&self.store.entries())
+            .into_iter()
+            .find(|s| s.id == id)
+            .map(|s| s.plan)
     }
 
     /// Editing something that no longer exists does nothing and is not an error.
     pub fn move_segment(&mut self, id: &str, to: usize) -> Result<(), Error> {
-        if !self.has_segment(id) {
+        let Some(plan) = self.plan_of(id) else {
             return Ok(());
-        }
-        let position = self.position_at(to, Some(id));
+        };
+        let position = self.position_at(&plan, to, Some(id));
         let mut changes = vec![set(format!("seg/{id}/p"), Val::Str(position))];
         self.touch("seg", id, &mut changes);
+        self.touch_plan(&plan, &mut changes);
         self.write(changes)
     }
 
     pub fn set_width(&mut self, id: &str, width_cm: u32) -> Result<(), Error> {
-        if !self.has_segment(id) {
+        let Some(plan) = self.plan_of(id) else {
             return Ok(());
-        }
+        };
         let mut changes = vec![set(format!("seg/{id}/w"), Val::Int(width_cm.into()))];
         self.touch("seg", id, &mut changes);
+        self.touch_plan(&plan, &mut changes);
         self.write(changes)
     }
 
     pub fn delete_segment(&mut self, id: &str) -> Result<(), Error> {
-        self.delete_keys("seg", id, &["k", "w", "p"])
+        let plan = self.plan_of(id).unwrap_or_default();
+        let mut changes = removal("seg", id, &SEGMENT_FIELDS);
+        self.touch_plan(&plan, &mut changes);
+        self.write(changes)
+    }
+
+    /// Keys and undo markers of new segments, in order.
+    fn new_segments(&mut self, plan: &str, blocks: &[(u8, u32)]) -> (Changes, Vec<String>) {
+        let (mut changes, mut markers) = (Vec::new(), Vec::new());
+        let mut position = String::new();
+        for &(kind, width) in blocks {
+            position = position::between(&position, None, self.peer);
+            let id = self.next_id();
+            changes.extend(segment_keys(&id, plan, kind, width, position.clone()));
+            markers.push(format!("seg/{id}/r"));
+        }
+        (changes, markers)
+    }
+
+    /// Adds a candidate plan with its own cross-section. Undoing it retracts the plan.
+    pub fn add_plan(&mut self, name: &str, blocks: &[(u8, u32)]) -> Result<String, Error> {
+        let last = view::plan_list(&self.store.entries()).last().map(|p| p.0);
+        let order = last.map_or(0, |o| o.saturating_add(1));
+        let id = self.next_id();
+        let (mut changes, _) = self.new_segments(&id, blocks);
+        changes.push(set(format!("plan/{id}/o"), Val::Int(order.into())));
+        changes.push(set(format!("plan/{id}/n"), Val::Str(name.into())));
+        self.create_item(&format!("plan/{id}"), changes)?;
+        Ok(id)
+    }
+
+    fn has_plan(&self, id: &str) -> bool {
+        view::plan_list(&self.store.entries())
+            .iter()
+            .any(|p| p.1 == id)
+    }
+
+    pub fn rename_plan(&mut self, id: &str, name: &str) -> Result<(), Error> {
+        if !self.has_plan(id) {
+            return Ok(());
+        }
+        let mut changes = vec![set(format!("plan/{id}/n"), Val::Str(name.into()))];
+        self.touch_plan(id, &mut changes);
+        self.write(changes)
+    }
+
+    /// Its segments and pins stay in the document, hidden, so that undo brings them back.
+    pub fn delete_plan(&mut self, id: &str) -> Result<(), Error> {
+        self.delete_keys("plan", id, &["o", "n"])
+    }
+
+    /// Replaces a whole cross-section in one action.
+    pub fn replace_section(&mut self, plan: &str, blocks: &[(u8, u32)]) -> Result<(), Error> {
+        if plan != BASE && !self.has_plan(plan) {
+            return Ok(());
+        }
+        let mut edits: Changes = Vec::new();
+        for id in self.segment_ids_in(plan) {
+            edits.extend(removal("seg", &id, &SEGMENT_FIELDS));
+        }
+        self.touch_plan(plan, &mut edits);
+        let before = self.before(&edits);
+        let (added, markers) = self.new_segments(plan, blocks);
+        edits.extend(added);
+        self.store.write(edits)?;
+        self.store.commit();
+        self.history.record(&self.store, before, markers);
+        Ok(())
+    }
+
+    /// The name of the street, shown on the proposal.
+    pub fn set_title(&mut self, title: &str) -> Result<(), Error> {
+        self.write(vec![set("title", Val::Str(title.into()))])
     }
 
     fn delete_keys(&mut self, prefix: &str, id: &str, fields: &[&str]) -> Result<(), Error> {
-        self.write(
-            fields
-                .iter()
-                .map(|field| (format!("{prefix}/{id}/{field}"), None))
-                .collect(),
-        )
+        self.write(removal(prefix, id, fields))
     }
 
     pub fn set_total(&mut self, total_cm: u32) -> Result<(), Error> {
@@ -262,14 +367,29 @@ impl<S: Store> Street<S> {
     }
 
     pub fn add_pin(&mut self, at_cm: u32, text: &str) -> Result<String, Error> {
+        self.add_pin_in(BASE, Some(at_cm), text)
+    }
+
+    /// `at_cm` is a place on the cross-section; `None` means the junction.
+    pub fn add_pin_in(
+        &mut self,
+        plan: &str,
+        at_cm: Option<u32>,
+        text: &str,
+    ) -> Result<String, Error> {
         let id = self.next_id();
-        self.create_item(
-            &format!("pin/{id}"),
-            vec![
-                set(format!("pin/{id}/at"), Val::Int(at_cm.into())),
-                set(format!("pin/{id}/text"), Val::Str(text.into())),
-            ],
-        )?;
+        let mut changes = vec![
+            set(format!("pin/{id}/at"), Val::Int(at_cm.unwrap_or(0).into())),
+            set(format!("pin/{id}/text"), Val::Str(text.into())),
+        ];
+        if at_cm.is_none() {
+            changes.push(set(format!("pin/{id}/x"), Val::Int(1)));
+        }
+        if plan != BASE {
+            changes.push(set(format!("pin/{id}/s"), Val::Str(plan.into())));
+        }
+        self.touch_plan(plan, &mut changes);
+        self.create_item(&format!("pin/{id}"), changes)?;
         Ok(id)
     }
 
@@ -338,6 +458,25 @@ impl<S: Store> Street<S> {
 
 fn set(key: impl Into<String>, value: Val) -> (String, Option<Val>) {
     (key.into(), Some(value))
+}
+
+fn removal(prefix: &str, id: &str, fields: &[&str]) -> Changes {
+    fields
+        .iter()
+        .map(|field| (format!("{prefix}/{id}/{field}"), None))
+        .collect()
+}
+
+fn segment_keys(id: &str, plan: &str, kind: u8, width_cm: u32, position: String) -> Changes {
+    let mut changes = vec![
+        set(format!("seg/{id}/k"), Val::Int(kind.into())),
+        set(format!("seg/{id}/w"), Val::Int(width_cm.into())),
+        set(format!("seg/{id}/p"), Val::Str(position)),
+    ];
+    if plan != BASE {
+        changes.push(set(format!("seg/{id}/s"), Val::Str(plan.into())));
+    }
+    changes
 }
 
 fn room_of(entries: &Entries) -> u64 {

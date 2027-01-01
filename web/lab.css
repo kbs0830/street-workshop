@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
+body { max-width: 60rem; margin: 0 auto; padding: 0 1rem 3rem; }
+button, input { font: inherit; }
+.warn { border-left: 0.25rem solid #b45309; padding-left: 0.75rem; }
+#street { position: relative; min-height: 7rem; }
+#segments { display: flex; flex-wrap: wrap; gap: 2px; }
+#segments button { flex-basis: 0; min-width: 4rem; height: 7rem; }
+#segments button[aria-pressed="true"] { outline: 3px solid #2d5a8e; outline-offset: -3px; }
+#cursors { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#cursors span { position: absolute; white-space: nowrap; font-size: 0.8rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }

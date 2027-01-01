@@ -1,504 +1,744 @@
-// A test page for the sync engine, not the workshop interface (issue 3).
-import { looksSealed, importKey, KIND, MAX_PACKET, open, seal } from './src/crypto.ts';
-import type { Kind } from './src/crypto.ts';
-import { newLink, parseLink } from './src/link.ts';
-import { Mesh } from './src/mesh.ts';
-import { addHistory, append, compact, getHistory, listHistory, load, openDb, setAside } from './src/persist.ts';
-import { decodePresence, encodePresence, PresenceTable, throttle } from './src/presence.ts';
-import { Saver } from './src/saver.ts';
-import { EMPTY_UPDATE } from './src/types.ts';
-import type { Bytes, Room, RoomClass } from './src/types.ts';
+// The workshop page: one cross-section at a time on top, and under it the indicators, the
+// pins, the vote and the printed proposal. Saving, encryption and syncing are in session.ts.
+import { $, button, make, refill } from './src/dom.ts';
+import { drawSection } from './src/drawing.ts';
+import { assess, seconds, WALKING } from './src/metrics.ts';
+import type { Metrics } from './src/metrics.ts';
+import {
+  candidates, clip, KIND_INDEX, KINDS, MAX_BLOCK, MAX_BLOCKS, MAX_PLANS, MAX_TOTAL, metres, MIN_TOTAL, readModel, sectionOf, used,
+} from './src/model.ts';
+import type { Block, Model, Section } from './src/model.ts';
+import { buildProposal, peopleText, roundsTable, verdict } from './src/proposal.ts';
+import { MAX_BYTES, parseSection, writeSection } from './src/sectionfile.ts';
+import { download, startSession } from './src/session.ts';
+import type { Session } from './src/session.ts';
+import { tally } from './src/tally.ts';
 
-const KINDS = ['人行道', '車道', '自行車道', '公車道', '庇護島', '緩衝'];
-const HISTORY_KEEP = 30;
-// Updates appended to the log before they are folded into the snapshot.
-const LOG_LIMIT = 64;
-const REASONS: Record<string, string> = {
-  TooLong: '文字太長',
-  Full: '文件已滿',
-  Frozen: '這一項已到版本上限，改不動',
-  TooLarge: '超過大小上限',
-  WrongRoom: '是另一個房間的資料',
-  WrongLibrary: '不是這個版本的檔案',
-  Corrupt: '內容損壞或版本不符',
-  Truncated: '檔案不完整',
-  BadHeader: '不是匯出檔',
-  BadChecksum: '檔案損壞',
-};
+const input = (id: string) => $<HTMLInputElement>(id);
+const select = (id: string) => $<HTMLSelectElement>(id);
+const STEP = 10;
+// White text on any of these passes 4.5:1.
+const PEOPLE = ['#8a1c4a', '#1f5f3f', '#5a3a8e', '#874a08', '#0b5a75', '#444444'];
 
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const reason = (e: unknown) => {
-  const name = e instanceof Error ? e.message : '';
-  return REASONS[name] ?? '未知的錯誤';
-};
-const note = (line: string) => {
-  const log = $('log');
-  log.textContent = `${line}\n${log.textContent}`.split('\n').slice(0, 30).join('\n');
-};
-const banner = (id: 'save-error' | 'fatal', text: string) => {
+let session: Session | null = null;
+let model: Model | null = null;
+/** The section on screen: a plan id, or '' for the street as it is today. */
+let shown = '';
+let selected: string | null = null;
+let dragging = false;
+
+let clearing: ReturnType<typeof setTimeout> | undefined;
+function note(text: string): void {
+  $('message').textContent = text;
+  clearTimeout(clearing);
+  clearing = setTimeout(() => ($('message').textContent = ''), 10_000);
+}
+function banner(id: 'fatal' | 'save-error', text: string): void {
   $(id).textContent = text;
   $(id).hidden = !text;
+}
+function setValue(field: HTMLInputElement, value: string): void {
+  // Never pull the text out from under somebody who is typing.
+  if (document.activeElement !== field) field.value = value;
+}
+
+const current = (): Section => (model && sectionOf(model, shown)) ?? model!.base;
+const chosenIndex = (): number => current().blocks.findIndex((b) => b.id === selected);
+const room = (): number => model!.total - used(current().blocks);
+
+function choose(id: string | null): void {
+  selected = id;
+  session?.point({ sel: id ?? `plan/${shown}` });
+  draw();
+}
+function show(plan: string): void {
+  shown = plan;
+  pinAt = null;
+  choose(null);
+}
+
+// ---- editing blocks ----
+
+function setWidth(block: Block, wanted: number): void {
+  const { min, label } = KINDS[block.kind]!;
+  const most = Math.min(MAX_BLOCK, block.width + Math.max(0, room()));
+  const width = Math.round(Math.min(most, Math.max(min, wanted)));
+  if (wanted < min) note(`${label}最窄 ${metres(min)} 公尺。`);
+  else if (wanted > most) {
+    note(most === MAX_BLOCK ? `一塊最寬 ${metres(MAX_BLOCK)} 公尺。` : '路寬已經用完。先縮窄別的積木，或把路寬改大。');
+  }
+  if (width !== block.width) session!.edit((d) => d.set_width(block.id, width));
+  else draw();
+}
+const withChosen = (action: (block: Block, index: number) => void) => {
+  const index = chosenIndex();
+  if (index >= 0) action(current().blocks[index]!, index);
 };
-const random64 = () => crypto.getRandomValues(new BigUint64Array(1))[0]! >> 1n;
-const state = (value: 'ready' | 'waiting' | 'broken' | 'badlink') => {
-  document.body.dataset['state'] = value;
-  $('waiting').hidden = value !== 'waiting';
-};
-
-const params = new URLSearchParams(location.search);
-// Separate storage under one browser profile, to stand in for a second device.
-const device = /^[a-z0-9]{1,16}$/.exec(params.get('device') ?? '')?.[0];
-const dbName = device ? `street-workshop-${device}` : 'street-workshop';
-const durability = params.get('durability') === 'strict' ? 'strict' : 'default';
-const historyEvery = Number(params.get('historyMs') ?? 5000);
-
-addEventListener('hashchange', () => location.reload());
-// Without a fragment the page creates a room.
-$('new-room').onclick = () => location.assign(location.pathname + location.search);
-
-async function main(): Promise<void> {
-  const creating = location.hash === '';
-  if (creating) history.replaceState(null, '', newLink());
-  const link = parseLink(location.hash);
-  if (!link) {
-    state('badlink');
-    banner('fatal', '房間連結格式不對。請向分享的人要完整的連結，或開一個新房間。');
-    return;
-  }
-
-  const glueUrl = '/glue/custom/wasm_custom.js';
-  const glue = await import(glueUrl);
-  await glue.default({ module_or_path: new URL('/glue/custom/wasm_custom_bg.wasm', location.href) });
-  const Rooms = glue.Room as RoomClass;
-  const { room, roomHex } = link;
-  const key = await importKey(link.key);
-  link.key.fill(0);
-  // A new node id on every open: a reused one could give two new items the same id.
-  const nodeId = random64();
-
-  let doc: Room | null = null;
-  let selected: string | null = null;
-  // The version of the document that is on disk, `null` before the first snapshot.
-  let onDisk: Bytes | null = null;
-  let logged = 0;
-  let lastHistory = 0;
-  let rejected = 0;
-  let hashRun = 0;
-
-  let db: IDBDatabase | null = null;
-  try {
-    db = await openDb(dbName);
-  } catch {
-    banner('save-error', '這個瀏覽器不能寫入本機存檔，關掉分頁後修改會消失。請先匯出檔案。');
-  }
-
-  const presence = new PresenceTable();
-  const myName = `參與者 #${1 + (crypto.getRandomValues(new Uint8Array(1))[0]! % 99)}`;
-  let seq = 0;
-  let pointer: { x: number | null; y: number | null } = { x: null, y: null };
-
-  const mesh = new Mesh(key, room, roomHex, {
-    open: (peer) => {
-      // Tell the peer what we hold; it answers with what we are missing.
-      mesh.send(KIND.have, doc ? doc.version() : new Uint8Array(0), peer);
-      announce();
-      render();
-    },
-    message: (peer, kind, data) => receive(peer, kind, data),
-    close: (peer) => {
-      presence.remove(peer);
-      render();
-    },
-    rejected: () => {
-      rejected += 1;
-      $('rejected').textContent = `收到 ${rejected} 個解不開的封包（金鑰不符或資料被改過），已丟棄。`;
-    },
+const widen = (step: number) => withChosen((b) => setWidth(b, b.width + step));
+const shift = (step: number) =>
+  withChosen((b, i) => {
+    const to = i + step;
+    if (to >= 0 && to < current().blocks.length) session!.edit((d) => d.move_segment(b.id, to));
   });
-
-  const saver = new Saver(writeDocument, (error) => {
-    document.body.dataset['saved'] = saver.dirty ? 'no' : 'yes';
-    if (!error) {
-      if (db) banner('save-error', '');
-    } else if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-      banner('save-error', '瀏覽器儲存空間不足，最近的修改還沒寫進本機存檔。請匯出檔案，清出空間後再改一次。');
-    } else if (error instanceof Error && (error.message === 'unreadable' || error.message === 'unmergeable')) {
-      banner('save-error', '本機存檔解不開或併不進來，沒有覆寫它。最近的修改只在這個分頁，請匯出檔案。');
-    } else {
-      banner('save-error', '寫入本機存檔失敗，最近的修改只在這個分頁。請匯出檔案。');
-    }
+function neighbour(step: number): void {
+  const { blocks } = current();
+  if (!blocks.length) return;
+  const index = chosenIndex();
+  const to = index < 0 ? (step > 0 ? 0 : blocks.length - 1) : Math.min(blocks.length - 1, Math.max(0, index + step));
+  choose(blocks[to]!.id);
+}
+const remove = () =>
+  withChosen((b, i) => {
+    const { blocks } = current();
+    const next = (blocks[i + 1] ?? blocks[i - 1])?.id ?? null;
+    if (session!.edit((d) => d.delete_segment(b.id))) choose(next);
   });
-
-  async function writeDocument(): Promise<void> {
-    const target = db;
-    if (!target || !doc) return;
-    if (!onDisk) {
-      // Another tab may replace the snapshot while this one is being sealed.
-      while (!(await foldLog(target)));
-    } else {
-      const delta = doc.export_since(onDisk);
-      if (delta.length === EMPTY_UPDATE) return;
-      const version = doc.version();
-      const sealed = await seal(key, room, KIND.store, delta);
-      const start = performance.now();
-      await append(target, roomHex, sealed, durability);
-      performance.measure('transaction', { start });
-      onDisk = version;
-      if (++logged >= LOG_LIMIT) await foldLog(target);
-    }
-    if (Date.now() - lastHistory >= historyEvery) {
-      const at = (lastHistory = Date.now());
-      // Not awaited: the edit is already on disk, the timeline is extra.
-      seal(key, room, KIND.store, doc.snapshot())
-        .then((data) => addHistory(target, roomHex, at, data, HISTORY_KEEP))
-        .then(showHistory, () => note('歷史快照寫不進去（不影響目前的存檔）'));
-    }
+function add(kind: number): void {
+  const { label, min, usual } = KINDS[kind]!;
+  const { blocks } = current();
+  if (blocks.length >= MAX_BLOCKS) return note(`一個斷面最多 ${MAX_BLOCKS} 塊。`);
+  if (room() < min) {
+    return note(`剩 ${metres(Math.max(0, room()))} 公尺，放不下${label}（最窄 ${metres(min)} 公尺）。先縮窄別的積木，或把路寬改大。`);
   }
+  const index = chosenIndex();
+  const at = index < 0 ? blocks.length : index + 1;
+  let id = '';
+  if (session!.edit((d) => (id = d.add_segment_in(shown, at, kind, Math.min(usual, room()))))) choose(id);
+}
 
-  /** Writes a snapshot that covers everything stored, including what other tabs stored. */
-  async function foldLog(target: IDBDatabase): Promise<boolean> {
-    const stored = await load(target, roomHex);
-    for (const { data } of [...(stored.record ? [stored.record] : []), ...stored.log]) {
-      const theirs = await open(key, room, data, [KIND.store]);
-      if (!theirs) throw new Error('unreadable');
-      const merged = merge(theirs.data, '另一個分頁的存檔');
-      // Writing now would drop whatever that copy holds.
-      if (merged === null) throw new Error('unmergeable');
-      if (merged) render();
+function onBlockKey(event: KeyboardEvent, block: Block): void {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  // Keys act on the block that has the focus, whatever was selected before.
+  if (!['Tab', 'Shift', 'Enter', ' '].includes(event.key)) selected = block.id;
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (step !== undefined) {
+    if (event.shiftKey) shift(step);
+    else {
+      neighbour(step);
+      blockButton(selected)?.focus();
     }
-    const version = doc!.version();
-    const sealed = await seal(key, room, KIND.store, doc!.snapshot());
-    const covered = stored.log.map((e) => e.id);
-    if (!(await compact(target, roomHex, stored.record?.rev ?? 0, sealed, covered, durability))) return false;
-    onDisk = version;
-    logged = 0;
-    return true;
-  }
+  } else if (event.key === '+' || event.key === '=') widen(STEP);
+  else if (event.key === '-') widen(-STEP);
+  else if (event.key === 'Delete' || event.key === 'Backspace') {
+    remove();
+    blockButton(selected)?.focus();
+  } else return;
+  event.preventDefault();
+}
+const blockButton = (id: string | null) =>
+  [...$('blocks').querySelectorAll<HTMLElement>('button')].find((b) => b.dataset['key'] === id);
 
-  const save = () => {
-    document.body.dataset['saved'] = 'no';
-    return saver.request();
+/** Centimetres from the left edge of the street under the pointer. */
+function placeOf(event: PointerEvent | MouseEvent): number {
+  const box = $('blocks').getBoundingClientRect();
+  return Math.min(model!.total, Math.max(0, ((event.clientX - box.left) / box.width) * model!.total));
+}
+function indexAt(cm: number): number {
+  let left = 0;
+  const { blocks } = current();
+  const index = blocks.findIndex((b) => cm < (left += b.width));
+  return index < 0 ? blocks.length - 1 : index;
+}
+
+/**
+ * Follows the pointer until it is released; `end` gets false if the gesture was cancelled.
+ * Nothing is redrawn meanwhile: a change by somebody else would pull the block away.
+ */
+function follow(start: PointerEvent, move: (e: PointerEvent) => void, end: (done: boolean) => void): void {
+  const target = start.currentTarget as HTMLElement;
+  target.setPointerCapture(start.pointerId);
+  dragging = true;
+  const stop = (done: boolean) => () => {
+    target.onpointermove = target.onpointerup = target.onpointercancel = null;
+    dragging = false;
+    end(done);
+    draw();
   };
+  target.onpointermove = move;
+  target.onpointerup = stop(true);
+  target.onpointercancel = stop(false);
+}
 
-  /**
-   * Merges state from elsewhere and passes what was new on to the peers.
-   * True if something was new, `null` if it could not be merged.
-   */
-  function merge(data: Bytes, from: string): boolean | null {
-    const before = doc!.version();
-    try {
-      doc!.sync_import(data);
-    } catch (error) {
-      note(`${from}的變更併不進來：${reason(error)}`);
-      return null;
-    }
-    const delta = doc!.export_since(before);
-    if (delta.length === EMPTY_UPDATE) return false;
-    if (from !== '對方') mesh.send(KIND.update, delta);
-    return true;
+function dragBlock(start: PointerEvent, block: Block): void {
+  if (start.button !== 0 || picking) return;
+  const from = current().blocks.findIndex((b) => b.id === block.id);
+  const self = start.currentTarget as HTMLElement;
+  let to = from;
+  let moved = false;
+  follow(
+    start,
+    (e) => {
+      moved ||= Math.abs(e.clientX - start.clientX) >= 8;
+      if (!moved) return;
+      to = indexAt(placeOf(e));
+      self.classList.add('dragged');
+      $('blocks').querySelectorAll('button').forEach((b, i) => b.classList.toggle('target', i === to && i !== from));
+    },
+    (done) => {
+      if (!done) return;
+      if (to !== from) session!.edit((d) => d.move_segment(block.id, to));
+      // The redraw replaces the button before its click event, so select here.
+      choose(block.id);
+    },
+  );
+}
+
+function dragWidth(start: PointerEvent, block: Block): void {
+  start.stopPropagation();
+  const { blocks } = current();
+  const most = Math.min(MAX_BLOCK, block.width + Math.max(0, room()));
+  const grabbed = placeOf(start);
+  let width = block.width;
+  follow(
+    start,
+    (e) => {
+      const wanted = Math.round((block.width + placeOf(e) - grabbed) / STEP) * STEP;
+      width = Math.min(most, Math.max(KINDS[block.kind]!.min, wanted));
+      const preview = blocks.map((b) => (b.id === block.id ? { ...b, width } : b));
+      drawPicture(preview);
+      place(preview);
+    },
+    (done) => {
+      if (done && width !== block.width) setWidth(block, width);
+    },
+  );
+}
+
+// ---- drawing the editor ----
+
+function pinNumbers() {
+  return model!.pins.map((p, i) => ({ ...p, number: i + 1 }));
+}
+function drawPicture(blocks: readonly Block[]): void {
+  const section = current();
+  $('picture').replaceChildren(
+    drawSection(model!.total, blocks, {
+      width: Math.max(240, $('street').clientWidth),
+      label: `${section.name}的街道斷面`,
+      pins: pinNumbers().filter((p) => p.plan === section.id),
+    }),
+  );
+}
+/** Lays the buttons over the picture. */
+function place(blocks: readonly Block[]): void {
+  const share = (cm: number) => `${(cm / model!.total) * 100}%`;
+  let left = 0;
+  const buttons = $('blocks').querySelectorAll<HTMLElement>('button');
+  blocks.forEach((block, i) => {
+    buttons[i]!.style.left = share(left);
+    buttons[i]!.style.width = share(block.width);
+    left += block.width;
+    if (block.id === selected && $('handle')) $('handle').style.left = share(left);
+  });
+}
+
+function drawBlocks(section: Section): void {
+  const chosen = section.blocks.find((b) => b.id === selected);
+  const buttons = section.blocks.map((block, i) => {
+    const { label } = KINDS[block.kind]!;
+    const el = button('', () => (picking ? undefined : choose(block.id)), {
+      data: { key: block.id },
+      attributes: {
+        'aria-label': `第 ${i + 1} 塊，${label}，${metres(block.width)} 公尺`,
+        'aria-pressed': String(block.id === selected),
+      },
+    });
+    el.onkeydown = (e) => onBlockKey(e, block);
+    el.onpointerdown = (e) => dragBlock(e, block);
+    return el;
+  });
+  const extra: HTMLElement[] = [];
+  if (chosen) {
+    // The buttons − and ＋ below do the same for everyone who cannot drag.
+    const handle = make('div', { attributes: { id: 'handle', 'aria-hidden': 'true' } });
+    handle.onpointerdown = (e) => dragWidth(e, chosen);
+    extra.push(handle);
+  }
+  refill($('blocks'), ...buttons, ...extra);
+  place(section.blocks);
+}
+
+function drawPlans(): void {
+  const names = [model!.base, ...model!.plans].map((section, i) => {
+    const extra = i > MAX_PLANS ? '（超出名額）' : '';
+    return button(clip(section.name, 30) + extra, () => show(section.id), {
+      data: { key: `plan-${section.id}` },
+      attributes: { 'aria-pressed': String(section.id === shown) },
+    });
+  });
+  const more = button('＋ 新方案', addPlan, { data: { key: 'add-plan' }, attributes: { id: 'add-plan' } });
+  more.disabled = model!.plans.length >= MAX_PLANS;
+  refill($('plans'), ...names, more);
+}
+function addPlan(): void {
+  const source = current();
+  const names = new Set(model!.plans.map((p) => p.name));
+  const name = [...'ABCDEFGH'].map((c) => `方案 ${c}`).find((n) => !names.has(n)) ?? '新方案';
+  const { blocks } = source;
+  let id = '';
+  const done = session!.edit((d) => {
+    id = d.add_plan(name, Uint8Array.from(blocks, (b) => b.kind), Uint32Array.from(blocks, (b) => b.width));
+  });
+  if (!done) return;
+  model = readModel(session!.doc!);
+  show(id);
+  note(`已把「${clip(source.name, 30)}」複製成「${name}」，在這裡改不會動到原本的斷面。`);
+}
+
+function drawEditor(): void {
+  const section = current();
+  drawPlans();
+  drawPicture(section.blocks);
+  drawBlocks(section);
+  const sum = used(section.blocks);
+  $('budget').textContent = `路寬 ${metres(model!.total)} 公尺，已用 ${metres(sum)}，剩 ${metres(model!.total - sum)}`;
+
+  const { overflow } = section;
+  $('overflow').hidden = !overflow.length;
+  if (overflow.length) {
+    refill(
+      $('overflow'),
+      `有 ${overflow.length} 塊放不進路寬（多人同時加寬時會發生），目前沒有畫出來。把路寬改大，或 `,
+      button('刪除放不下的積木', () => session!.edit((d) => overflow.forEach((b) => d.delete_segment(b.id))), { data: { key: 'overflow' } }),
+    );
   }
 
-  function receive(peer: string, kind: Kind, data: Bytes): void {
-    if (kind === KIND.presence) {
-      const p = decodePresence(data);
-      if (p && presence.update(peer, p, Date.now())) renderPresence();
-    } else if (kind === KIND.have) {
-      if (!doc) return;
-      try {
-        mesh.send(KIND.update, data.length ? doc.export_since(data) : doc.snapshot(), peer);
-      } catch (error) {
-        note(`回覆對方失敗：${reason(error)}`);
-      }
-    } else if (doc) {
-      if (!merge(data, '對方')) return;
-      render();
-      save().catch(() => {});
-    } else {
-      try {
-        const joined = Rooms.join(data, nodeId);
-        // A live edit can arrive before the whole document: it has no room id yet.
-        if (joined.room_id() !== room) return;
-        doc = joined;
-      } catch (error) {
-        return note(`收到的文件打不開：${reason(error)}`);
-      }
-      state('ready');
-      render();
-      save().catch(() => {});
-    }
-  }
+  const index = chosenIndex();
+  const block = section.blocks[index];
+  $('chosen').textContent = block ? `${index + 1}. ${KINDS[block.kind]!.label}` : '先選一塊積木';
+  for (const id of ['narrower', 'wider', 'left', 'right', 'delete', 'width']) input(id).disabled = !block;
+  input('left').disabled ||= index === 0;
+  input('right').disabled ||= index === section.blocks.length - 1;
+  input('previous').disabled = input('next').disabled = !section.blocks.length;
+  setValue(input('width'), block ? metres(block.width) : '');
+  setValue(input('total'), metres(model!.total));
+  setValue(input('title'), model!.title);
+  $('plan-tools').hidden = shown === '';
+  // The stored name, without the number that tells two equal names apart.
+  setValue(input('plan-name'), section.name.replace(/（\d+）$/, ''));
+  const { doc } = session!;
+  input('undo').disabled = !doc!.can_undo();
+  input('redo').disabled = !doc!.can_redo();
+}
 
-  /** One user action: apply, save, send, draw. A refused write changes nothing. */
-  function edit(action: (d: Room) => void): void {
-    if (!doc) return;
-    const start = performance.now();
-    const before = doc.version();
-    try {
-      action(doc);
-    } catch (error) {
-      note(`寫入失敗：${reason(error)}`);
-      return;
-    }
-    const delta = doc.export_since(before);
-    if (delta.length === EMPTY_UPDATE) return render();
-    mesh.send(KIND.update, delta);
-    if (db) {
-      save().then(
-        () => performance.measure('save', { start }),
-        () => {},
+function drawMetrics(): void {
+  const now = assess(current().blocks);
+  const before = shown === '' ? null : assess(model!.base.blocks);
+  const compare = (value: (m: Metrics) => string) => (before ? `現況 ${value(before)}` : '');
+  const walk = (m: Metrics, speed: number) => (m.crossing ? `${seconds(m.crossing.longest, speed)} 秒` : '—');
+  const cross = now.crossing;
+  const route = !cross
+    ? '沒有車道要過'
+    : cross.stages > 1
+      ? `分 ${cross.stages} 段，最長一段 ${metres(cross.longest)} 公尺`
+      : `一次走完 ${metres(cross.length)} 公尺`;
+  const items: [string, string, string[]][] = [
+    ['每小時運人量上限', peopleText(now), ['各車道雙向合計', compare(peopleText)]],
+    ['行人過街', walk(now, WALKING.usual), [route, compare((m) => walk(m, WALKING.usual))]],
+    ['學童過街', walk(now, WALKING.school), ['以每秒 0.8 公尺計', compare((m) => walk(m, WALKING.school))]],
+  ];
+  $('metrics').replaceChildren(
+    ...items.map(([name, value, more]) =>
+      make('div', {}, make('dt', { text: name }), make('dd', { text: value }, ...more.filter(Boolean).map((text) => make('small', { text })))),
+    ),
+  );
+  const { warnings } = now;
+  $('warnings').replaceChildren(
+    ...(warnings.length
+      ? warnings.map((w) => make('li', {}, make('strong', { text: `${w.level}：` }), `${w.text}（${w.source}）`))
+      : [make('li', { text: current().blocks.length ? '沒有觸發安全提醒。' : '加幾塊積木就會開始估算。' })]),
+  );
+}
+
+// ---- pins ----
+
+let picking = false;
+/** A place picked on the picture, in cm. */
+let pinAt: number | null = null;
+
+function pick(on: boolean): void {
+  picking = on;
+  $('blocks').classList.toggle('picking', on);
+  $('pin-pick').setAttribute('aria-pressed', String(on));
+  if (on) $('street').scrollIntoView({ block: 'center' });
+}
+
+function drawPins(): void {
+  const places: [string, string][] = [];
+  if (pinAt !== null) places.push([String(pinAt), `左起 ${metres(pinAt)} 公尺`]);
+  let left = 0;
+  current().blocks.forEach((b, i) => {
+    places.push([`block ${b.id} ${Math.round(left + b.width / 2)}`, `第 ${i + 1} 塊，${KINDS[b.kind]!.label}`]);
+    left += b.width;
+  });
+  places.push(['junction', '路口']);
+  const list = select('pin-place');
+  // Rebuilding an open list would close it.
+  if (JSON.stringify(places) !== list.dataset['places']) {
+    const block = list.value.split(' ')[1];
+    const keep = list.value;
+    list.dataset['places'] = JSON.stringify(places);
+    list.replaceChildren(...places.map(([value, text]) => make('option', { text, attributes: { value } })));
+    const same = places.find(([value]) => value === keep || (block && value.split(' ')[1] === block));
+    if (same && pinAt === null) list.value = same[0];
+  }
+  refill(
+    $('pins'),
+    ...pinNumbers().map((pin) => {
+      const section = sectionOf(model!, pin.plan)!;
+      const where = `${clip(section.name, 30)}，${pin.at === null ? '路口' : `左起 ${metres(pin.at)} 公尺`}`;
+      return make(
+        'li',
+        {},
+        make('span', { class: 'number', text: String(pin.number) }),
+        make('span', { class: 'body' }, make('span', { class: 'where', text: where }), pin.text),
+        button('刪除', () => session!.edit((d) => d.delete_pin(pin.id)), {
+          data: { key: pin.id },
+          attributes: { 'aria-label': `刪除第 ${pin.number} 則留言` },
+        }),
       );
-    }
-    render();
+    }),
+  );
+  input('save-pins').disabled = !model!.pins.length;
+}
+
+function addPin(): void {
+  const field = $<HTMLTextAreaElement>('pin-text');
+  const text = field.value.trim();
+  if (!text) {
+    field.focus();
+    return note('先寫下說明再插針。');
   }
+  const value = select('pin-place').value;
+  const at = value === 'junction' ? undefined : Number(value.split(' ').at(-1));
+  if (!session!.edit((d) => d.add_pin_in(shown, at, text))) return;
+  field.value = '';
+  pinAt = null;
+}
 
-  const onSelected = (action: (d: Room, id: string, index: number) => void) => () =>
-    edit((d) => {
-      const index = d.visible_ids().indexOf(selected ?? '');
-      if (index >= 0) action(d, selected!, index);
-      else note('先點選一個積木');
-    });
+function savePins(): void {
+  const lines = pinNumbers().map((p) => {
+    const where = p.at === null ? '路口' : `左起 ${metres(p.at)} 公尺`;
+    return `${p.number}. ${sectionOf(model!, p.plan)!.name}，${where}：${p.text}`;
+  });
+  download(`${lines.join('\n')}\n`, 'street-pins.txt');
+}
 
-  const revert = (which: 'undo' | 'redo') => () =>
-    edit((d) => {
-      const before = d.view_text();
-      const [applied, kept] = d[which]();
-      if (applied === undefined) note(which === 'undo' ? '沒有可以撤銷的動作' : '沒有可以重做的動作');
-      else if (d.view_text() === before) note('畫面沒有變化：這一項後來被別人改過，保留現在的內容');
-      else if (kept) note(`${kept} 個欄位後來被改過，保留現在的值`);
-    });
+// ---- voting ----
 
-  const widen = (step: number) =>
-    onSelected((d, id, index) => d.set_width(id, Math.max(0, d.visible_widths()[index]! + step)));
-
-  $('add-car').onclick = () => edit((d) => d.add_segment(d.visible_ids().length, 1, 300));
-  $('add-walk').onclick = () => edit((d) => d.add_segment(0, 0, 200));
-  $('wider').onclick = widen(50);
-  $('narrower').onclick = widen(-50);
-  $('left').onclick = onSelected((d, id, index) => d.move_segment(id, Math.max(0, index - 1)));
-  $('right').onclick = onSelected((d, id, index) => d.move_segment(id, index + 1));
-  $('delete').onclick = onSelected((d, id) => d.delete_segment(id));
-  $('undo').onclick = revert('undo');
-  $('redo').onclick = revert('redo');
-  $('add-note').onclick = () => edit((d) => d.add_note($<HTMLInputElement>('note').value));
-
-  $('toggle').onclick = () => {
-    if (mesh.online) mesh.stop();
-    else mesh.start();
-    render();
-  };
-  $('copy-link').onclick = () =>
-    navigator.clipboard.writeText(location.href).then(
-      () => note('已複製。拿到連結的人可以讀、改、刪全部內容。'),
-      () => note('複製失敗，請直接複製網址列'),
-    );
-
-  function download(bytes: Bytes, name: string): void {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([bytes]));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+/** An anonymous id per room, kept in this browser. Losing it means being able to vote again. */
+let voter = '';
+function loadVoter(name: string): void {
+  const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+  try {
+    voter = localStorage.getItem(`voter-${name}`) ?? '';
+    if (!/^[0-9a-f]{16}$/.test(voter)) localStorage.setItem(`voter-${name}`, (voter = fresh()));
+  } catch {
+    voter = fresh();
+    note('這個瀏覽器不能存匿名編號，重新整理後會被當成另一個人。');
   }
+}
 
-  $('export-sealed').onclick = async () => {
-    if (!doc) return;
-    try {
-      download(await seal(key, room, KIND.file, doc.export_file()), 'street.swse');
-    } catch (error) {
-      note(`匯出失敗：${reason(error)}`);
-    }
-  };
-  $('export-plain').onclick = () => {
-    if (!doc) return;
-    try {
-      download(doc.export_file(), 'street.sws');
-    } catch (error) {
-      note(`匯出失敗：${reason(error)}`);
-    }
-  };
-  $<HTMLInputElement>('import').onchange = async (event) => {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file || !doc) return;
-    if (file.size > MAX_PACKET) return note('匯入失敗：超過大小上限');
-    let bytes: Bytes = new Uint8Array(await file.arrayBuffer());
-    if (looksSealed(bytes)) {
-      const opened = await open(key, room, bytes, [KIND.file]);
-      if (!opened) return note('匯入失敗：解不開（不是這個房間的金鑰，或檔案損壞）');
-      bytes = opened.data;
-    }
-    edit((d) => {
-      d.import_file(bytes);
-      note('已併入匯出檔');
-    });
-  };
+/** Choices not sent yet; `null` while the ballot shows the vote that counts. */
+let draft: string[] | null = null;
 
-  async function showHistory(): Promise<void> {
-    if (!db) return;
-    const times = await listHistory(db, roomHex);
-    $('history').replaceChildren(
-      ...times.reverse().map((at) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = new Date(at).toLocaleTimeString('zh-TW');
-        button.onclick = async () => {
-          const data = await getHistory(db!, roomHex, at);
-          const opened = data && (await open(key, room, data, [KIND.store]));
-          try {
-            $('past').textContent = opened ? Rooms.join(opened.data, random64()).view_text() : '這一筆解不開';
-          } catch {
-            $('past').textContent = '這一筆解不開';
-          }
-        };
-        return button;
-      }),
-    );
+function drawVote(): void {
+  const plans = candidates(model!);
+  const open = plans.length >= 2;
+  const mine = (model!.votes.get(voter) ?? []).filter((id) => plans.some((p) => p.id === id));
+  const ranking = (draft ?? mine).filter((id) => plans.some((p) => p.id === id));
+  const nameOf = (id: string) => clip(plans.find((p) => p.id === id)!.name, 30);
+
+  const extra = model!.plans.length - plans.length;
+  $('vote-help').textContent = open
+    ? `照喜歡的順序點方案，再點一次取消。不用全部排完。${extra ? `方案超過 ${MAX_PLANS} 個，後面 ${extra} 個不列入投票，請先刪到 ${MAX_PLANS} 個以內。` : ''}`
+    : '要有 2 個以上的方案才能投票。用上面的「＋ 新方案」建立。';
+  refill(
+    $('ballot'),
+    ...(open ? plans : []).map((plan) => {
+      const rank = ranking.indexOf(plan.id);
+      const el = button('', () => {
+        draft = rank < 0 ? [...ranking, plan.id] : ranking.filter((id) => id !== plan.id);
+        draw();
+      }, { data: { key: plan.id }, attributes: { 'aria-pressed': String(rank >= 0) } });
+      el.append(make('b', { text: rank < 0 ? '還沒排' : `第 ${rank + 1} 志願` }), clip(plan.name, 30));
+      return el;
+    }),
+  );
+  const same = ranking.join() === mine.join();
+  input('cast').disabled = !open || same;
+  input('cast').textContent = mine.length && !ranking.length ? '收回我的票' : mine.length ? '改投' : '送出投票';
+  input('clear-ballot').disabled = !open || !ranking.length;
+  const missing = plans.filter((p) => !mine.includes(p.id)).map((p) => `「${clip(p.name, 30)}」`);
+  $('my-vote').textContent = !open
+    ? ''
+    : mine.length
+      ? `你投的是：${mine.map(nameOf).join(' ＞ ')}。${missing.length ? `沒排到${missing.join('、')}。` : ''}${same ? '' : '上面的修改還沒送出。'}`
+      : '你還沒投票。';
+
+  const result = tally(plans.map((p) => p.id), model!.votes.values());
+  $('verdict').textContent = open ? verdict(model!, result) : '還沒開始投票。';
+  $('rounds').replaceChildren(...(open && result.rounds.length ? [roundsTable(model!, result)] : []));
+}
+
+function cast(): void {
+  const ids = new Set(candidates(model!).map((p) => p.id));
+  const ranking = (draft ?? []).filter((id) => ids.has(id));
+  if (session!.edit((d) => d.vote(voter, ranking.join(',')))) draft = null;
+}
+
+// ---- other people ----
+
+function drawPeople(): void {
+  if (!session || !model) return;
+  const colour = (name: string) => PEOPLE[[...name].reduce((sum, c) => sum + c.codePointAt(0)!, 0) % PEOPLE.length]!;
+  const { blocks } = current();
+  const tags: HTMLElement[] = [];
+  const tag = (name: string, text: string, left: number, top: string, type: string) => {
+    const el = make('span', { class: type, text });
+    el.style.setProperty('--who', colour(name));
+    el.style.left = `${Math.min(0.8, left) * 100}%`;
+    el.style.top = top;
+    tags.push(el);
+  };
+  const rows = new Map<string, number>();
+  for (const { name, x, y, sel } of session.people()) {
+    const index = blocks.findIndex((b) => b.id === sel);
+    if (index >= 0) {
+      const row = rows.get(sel!) ?? 0;
+      rows.set(sel!, row + 1);
+      tag(name, `${name} 編輯中`, used(blocks.slice(0, index)) / model.total, `${row * 1.375}rem`, 'editing');
+    }
+    // Somebody looking at another section points at something that is not here.
+    if (x !== null && y !== null && (index >= 0 || sel === `plan/${shown}`)) tag(name, `▲ ${name}`, x, `${y * 90}%`, 'pointer');
   }
+  $('cursors').replaceChildren(...tags);
+}
 
-  function announce(): void {
-    mesh.send(KIND.presence, encodePresence({ name: myName, ...pointer, sel: selected, seq: ++seq }));
+// ---- files and printing ----
+
+async function importSection(file: File): Promise<void> {
+  if (file.size > MAX_BYTES) return note(`沒有匯入：檔案超過 ${MAX_BYTES / 1024} KB。`);
+  const parsed = parseSection(await file.text());
+  if (!parsed.ok) return note(`沒有匯入，房間沒有改變：${parsed.error}。`);
+  const { blocks } = parsed;
+  if (used(blocks) > model!.total) {
+    return note(`沒有匯入，房間沒有改變：檔案的積木共 ${metres(used(blocks))} 公尺，這裡的路寬只有 ${metres(model!.total)} 公尺。先把路寬改大。`);
   }
-  const announceSoon = throttle(announce, 100);
+  const done = session!.edit((d) =>
+    d.replace_section(shown, Uint8Array.from(blocks, (b) => b.kind), Uint32Array.from(blocks, (b) => b.width)),
+  );
+  if (!done) return;
+  choose(null);
+  note(`已用檔案取代「${clip(current().name, 30)}」的積木，按「撤銷」可以還原。`);
+}
+
+const roomLink = () => location.origin + location.pathname + location.hash;
+/** The winner, or the plan being looked at, or the first one. */
+function planToPrint(): string | null {
+  const plans = candidates(model!);
+  const { winners } = tally(plans.map((p) => p.id), model!.votes.values());
+  if (winners.length === 1) return winners[0]!;
+  return shown || (plans[0]?.id ?? null);
+}
+let prepared = false;
+
+function countPins(): void {
+  const all = model!.pins.length;
+  const plan = select('print-plan').value || null;
+  const [without, withQr] = [null, roomLink()].map((link) => all - buildProposal($('proposal'), model!, plan, link));
+  $('proposal').replaceChildren();
+  $('print-pins').textContent =
+    without === all && withQr === all
+      ? `${all} 則留言都印得下。`
+      : `留言共 ${all} 則。不印 QR Code 印得下前 ${without} 則，印 QR Code 印得下前 ${withQr} 則，紙上會註明還有幾則。要完整清單請用「下載全部留言」。`;
+}
+function askPrint(): void {
+  const list = select('print-plan');
+  list.replaceChildren(
+    ...model!.plans.map((p) => make('option', { text: clip(p.name, 30), attributes: { value: p.id } })),
+    ...(model!.plans.length ? [] : [make('option', { text: '還沒有方案，只印現況', attributes: { value: '' } })]),
+  );
+  list.value = planToPrint() ?? '';
+  countPins();
+  $<HTMLDialogElement>('print-dialog').showModal();
+}
+function print(withQr: boolean): void {
+  buildProposal($('proposal'), model!, select('print-plan').value || null, withQr ? roomLink() : null);
+  prepared = true;
+  $<HTMLDialogElement>('print-dialog').close();
+  window.print();
+}
+// Printing from the browser's menu skips the question about the QR code, so it gets none.
+addEventListener('beforeprint', () => {
+  if (model && !prepared) buildProposal($('proposal'), model, planToPrint(), null);
+});
+addEventListener('afterprint', () => {
+  prepared = false;
+  $('proposal').replaceChildren();
+});
+
+// ---- putting it together ----
+
+function draw(): void {
+  if (!session) return;
+  $('peers').textContent = session.online ? `連線中的其他分頁：${session.peers}` : '已斷線，修改照常存在本機';
+  $('toggle').textContent = session.online ? '斷線' : '重新連線';
+  $('main').hidden = !session.doc;
+  if (!session.doc || dragging) return;
+  model = readModel(session.doc);
+  if (!sectionOf(model, shown)) {
+    shown = '';
+    pinAt = null;
+    note('這個方案被刪除了，已回到現況。');
+  }
+  if (selected && chosenIndex() < 0) selected = null;
+  drawEditor();
+  drawMetrics();
+  drawPins();
+  drawVote();
+  drawPeople();
+}
+
+function wire(s: Session): void {
+  const click = (id: string, action: () => void) => ($(id).onclick = action);
+  click('narrower', () => widen(-STEP));
+  click('wider', () => widen(STEP));
+  click('left', () => shift(-1));
+  click('right', () => shift(1));
+  click('previous', () => neighbour(-1));
+  click('next', () => neighbour(1));
+  click('delete', remove);
+  click('undo', () => s.revert('undo'));
+  click('redo', () => s.revert('redo'));
+  $('palette').replaceChildren(
+    ...(['car', 'sidewalk', 'refuge', 'bike', 'bus-bay', 'bus-lane', 'buffer'] as const).map((key) =>
+      button(KINDS[KIND_INDEX[key]]!.label, () => add(KIND_INDEX[key]), { data: { kind: key } }),
+    ),
+  );
+  input('width').onchange = () => {
+    const metresTyped = input('width').valueAsNumber;
+    withChosen((b) => (Number.isFinite(metresTyped) ? setWidth(b, metresTyped * 100) : (input('width').value = metres(b.width))));
+  };
+  input('total').onchange = () => {
+    const total = Math.round(input('total').valueAsNumber * 100);
+    const least = Math.max(MIN_TOTAL, ...[model!.base, ...model!.plans].map((p) => used(p.blocks)));
+    if (total >= least && total <= MAX_TOTAL) return void s.edit((d) => d.set_total(total));
+    input('total').value = metres(model!.total);
+    note(`路寬要在 ${metres(least)}～${metres(MAX_TOTAL)} 公尺之間（不能小於任何一個斷面已經用掉的寬度）。`);
+  };
+  input('title').onchange = () => s.edit((d) => d.set_title(input('title').value.trim()));
+  input('plan-name').onchange = () => {
+    const name = input('plan-name').value.trim();
+    if (name) s.edit((d) => d.rename_plan(shown, name));
+    else input('plan-name').value = current().name;
+  };
+  click('delete-plan', () => {
+    const { name, id } = current();
+    if (!s.edit((d) => d.delete_plan(id))) return;
+    show('');
+    note(`已刪除「${clip(name, 30)}」，它的插針也一起收起來，按「撤銷」可以還原。`);
+  });
+
+  click('add-pin', addPin);
+  click('save-pins', savePins);
+  click('pin-pick', () => pick(!picking));
+  $('blocks').onclick = (e) => {
+    if (!picking) return;
+    pinAt = Math.round(placeOf(e) / STEP) * STEP;
+    pick(false);
+    draw();
+    select('pin-place').value = String(pinAt);
+    $('pin-text').focus();
+  };
+  select('pin-place').onchange = () => {
+    if (select('pin-place').value !== String(pinAt)) pinAt = null;
+  };
+  click('cast', cast);
+  click('clear-ballot', () => {
+    draft = [];
+    draw();
+  });
+
+  click('print', askPrint);
+  select('print-plan').onchange = countPins;
+  click('print-plain', () => print(false));
+  click('print-qr', () => print(true));
+  click('print-cancel', () => $<HTMLDialogElement>('print-dialog').close());
+  click('copy-link', () =>
+    navigator.clipboard.writeText(roomLink()).then(
+      () => note('已複製。拿到連結的人都能讀、改、刪全部內容。'),
+      () => note('複製失敗，請直接複製網址列。'),
+    ),
+  );
+  click('export-section', () => {
+    const { name, blocks } = current();
+    download(writeSection(name.slice(0, 100), model!.total, blocks), 'street-section.json');
+  });
+  click('export-sealed', () => s.exportFile(true));
+  click('export-plain', () => s.exportFile(false));
+  click('toggle', () => s.toggle());
+  const onFile = (id: string, action: (file: File) => Promise<void>) => {
+    input(id).onchange = () => {
+      const file = input(id).files?.[0];
+      if (file) action(file).catch(() => note('檔案讀不進來。'));
+      input(id).value = '';
+    };
+  };
+  onFile('import-section', importSection);
+  onFile('import', s.importFile);
+  onFile('import-first', s.importFile);
+
   const street = $('street');
   street.onpointermove = (e) => {
     const box = street.getBoundingClientRect();
-    const clamp = (v: number) => Math.min(1, Math.max(0, v));
-    pointer = { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height) };
-    announceSoon();
+    const unit = (v: number) => Math.min(1, Math.max(0, v));
+    s.point({ x: unit((e.clientX - box.left) / box.width), y: unit((e.clientY - box.top) / box.height) });
   };
-  street.onpointerleave = () => {
-    pointer = { x: null, y: null };
-    announceSoon();
-  };
-  setInterval(announce, 2000);
-  setInterval(() => presence.expire(Date.now()) && renderPresence(), 1000);
-
-  function renderPresence(): void {
-    const here = presence.list();
-    const text = (tag: string, content: string) => {
-      const el = document.createElement(tag);
-      el.textContent = content;
-      return el;
-    };
-    $('cursors').replaceChildren(
-      ...here
-        .filter((p) => p.x !== null && p.y !== null)
-        .map((p) => {
-          const el = text('span', `▲ ${p.name}`);
-          el.style.left = `${p.x! * 100}%`;
-          el.style.top = `${p.y! * 100}%`;
-          return el;
-        }),
-    );
-    $('people').replaceChildren(
-      ...here.map((p) => {
-        const index = doc && p.sel ? doc.visible_ids().indexOf(p.sel) : -1;
-        return text('li', index < 0 ? p.name : `${p.name}：第 ${index + 1} 塊`);
-      }),
-    );
-  }
-
-  let drawing = false;
-  /** Drawn in a later task, so that a save is already under way before the page lays out. */
-  function render(): void {
-    // Removed at once, so that a fingerprint on the page is never that of an older document.
-    delete document.body.dataset['hash'];
-    hashRun += 1;
-    if (drawing) return;
-    drawing = true;
-    setTimeout(() => {
-      drawing = false;
-      draw();
-    }, 0);
-  }
-
-  function draw(): void {
-    $('peers').textContent = mesh.online ? `連線中的分頁：${mesh.peers().length}` : '已斷線（修改照常存在本機）';
-    document.body.dataset['peers'] = String(mesh.peers().length);
-    $('toggle').textContent = mesh.online ? '斷線' : '重新連線';
-    if (!doc) return;
-    const ids = doc.visible_ids();
-    const kinds = doc.visible_kinds();
-    const widths = doc.visible_widths();
-    $('segments').replaceChildren(
-      ...ids.map((id, i) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = `kind-${kinds[i]}`;
-        button.style.flexGrow = String(widths[i]);
-        button.textContent = `${KINDS[kinds[i]!]} ${widths[i]}`;
-        button.setAttribute('aria-pressed', String(id === selected));
-        button.onclick = () => {
-          selected = id;
-          announceSoon();
-          render();
-        };
-        return button;
-      }),
-    );
-    $('view').textContent = doc.view_text();
-    $<HTMLButtonElement>('undo').disabled = !doc.can_undo();
-    $<HTMLButtonElement>('redo').disabled = !doc.can_redo();
-    renderPresence();
-    const run = hashRun;
-    crypto.subtle.digest('SHA-256', doc.snapshot()).then((digest) => {
-      if (run !== hashRun) return;
-      const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-      $('hash').textContent = hex.slice(0, 16);
-      document.body.dataset['hash'] = hex;
-    });
-  }
-
-  addEventListener('beforeunload', (e) => saver.dirty && db && e.preventDefault());
-  addEventListener('pagehide', () => mesh.stop());
-  addEventListener('pageshow', (e) => e.persisted && mesh.start());
-
-  const stored = db ? await load(db, roomHex) : undefined;
-  if (stored && (stored.record || stored.log.length)) {
-    try {
-      const plain = async (data: Bytes) => {
-        const opened = await open(key, room, data, [KIND.store]);
-        if (!opened) throw new Error('unreadable');
-        return opened.data;
-      };
-      if (stored.record?.v !== 1) throw new Error('no snapshot');
-      const loaded = Rooms.join(await plain(stored.record.data), nodeId);
-      for (const { data } of stored.log) loaded.sync_import(await plain(data));
-      if (loaded.room_id() === room) doc = loaded;
-    } catch {
-      doc = null;
-    }
-    if (!doc) {
-      // Leave it alone: a wrong key must not cost anyone their copy.
-      state('broken');
-      banner('fatal', '這個房間在本機的存檔打不開：連結裡的金鑰不對，或存檔已損壞。存檔沒有被改動。');
-      $('set-aside').hidden = false;
-      $('set-aside').onclick = async () => {
-        await setAside(db!, roomHex);
-        location.reload();
-      };
-      return;
-    }
-    onDisk = doc.version();
-    logged = stored.log.length;
-    state('ready');
-  } else if (creating) {
-    // Built under a throwaway id, so the starting blocks are not on this session's undo list.
-    const seed = Rooms.create(room, 2000, random64());
-    seed.add_segment(0, 0, 200);
-    seed.add_segment(1, 1, 300);
-    seed.add_segment(2, 0, 200);
-    doc = Rooms.join(seed.snapshot(), nodeId);
-    state('ready');
-    save().catch(() => {});
-  } else {
-    state('waiting');
-  }
-  mesh.start();
-  render();
-  showHistory().catch(() => {});
+  street.onpointerleave = () => s.point({ x: null, y: null });
+  let width = street.clientWidth;
+  new ResizeObserver(() => {
+    if (street.clientWidth === width || !model || dragging) return;
+    width = street.clientWidth;
+    drawPicture(current().blocks);
+  }).observe(street);
 }
 
-main().catch(() => {
-  banner('fatal', '頁面啟動失敗。');
-});
+$('new-room').onclick = () => location.assign(location.pathname + location.search);
+
+startSession({
+  seed: {
+    totalCm: 2_000,
+    fill(room) {
+      const start = [['sidewalk', 200], ['car', 350], ['car', 350], ['car', 350], ['car', 350], ['sidewalk', 200]] as const;
+      start.forEach(([kind, width], i) => room.add_segment(i, KIND_INDEX[kind], width));
+    },
+  },
+  state(value) {
+    $('waiting').hidden = value !== 'waiting';
+    if (value === 'badlink') banner('fatal', '房間連結格式不對。請向分享的人要完整的連結。');
+  },
+  saveError: (text) => banner('save-error', text),
+  broken(text, aside) {
+    banner('fatal', text);
+    $('aside-row').hidden = false;
+    $('set-aside').onclick = aside;
+  },
+  note,
+  rejected(count) {
+    $('rejected').textContent = `收到 ${count} 個解不開的封包（金鑰不符或資料被改過），已丟棄。`;
+  },
+  draw,
+  presence: drawPeople,
+  history: () => {},
+  fingerprint: () => {},
+}).then(
+  (started) => {
+    session = started;
+    if (!started) return;
+    loadVoter(started.storageName);
+    started.point({ sel: 'plan/' });
+    wire(started);
+  },
+  () => banner('fatal', '頁面啟動失敗。'),
+);

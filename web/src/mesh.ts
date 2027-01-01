@@ -32,6 +32,8 @@ export type Events = {
 
 const MAX_PEERS = 24;
 const CONNECT_MS = 10_000;
+const RETRY_MS = 500;
+const MAX_RETRY_MS = 30_000;
 const ID = /^[0-9a-f]{16}$/;
 const DATA_KINDS = [KIND.have, KIND.update, KIND.presence] as const;
 
@@ -46,6 +48,9 @@ export class Mesh {
   #outbox: Promise<unknown> = Promise.resolve();
   #signalsIn: Promise<unknown> = Promise.resolve();
   #messageId = 0;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+  /** Handshakes that failed since the last connection that opened. */
+  #failures = 0;
 
   constructor(key: CryptoKey, room: bigint, roomHex: string, events: Events) {
     this.#key = key;
@@ -76,6 +81,9 @@ export class Mesh {
   stop(): void {
     this.#signals?.close();
     this.#signals = null;
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    this.#failures = 0;
     for (const id of [...this.#peers.keys()]) this.#drop(id);
   }
 
@@ -166,6 +174,7 @@ export class Mesh {
     channel.binaryType = 'arraybuffer';
     channel.onopen = () => {
       peer.ready = true;
+      this.#failures = 0;
       this.#events.open(id);
     };
     channel.onclose = () => this.#peers.get(id) === peer && this.#drop(id);
@@ -188,9 +197,21 @@ export class Mesh {
     this.#peers.delete(id);
     peer.channel?.close();
     peer.pc.close();
-    if (!peer.ready) return;
-    this.#events.close(id);
-    // Still online: ask again, in case only this connection broke.
-    setTimeout(() => this.#signals && this.#hello(null), 500 + Math.random() * 500);
+    if (peer.ready) this.#events.close(id);
+    else this.#failures += 1;
+    this.#askAgain();
+  }
+
+  /**
+   * Still online: say hello again, in case only this connection broke or never opened. Tabs that
+   * left do not answer, so this ends by itself; one hello at a time, further apart after each failure.
+   */
+  #askAgain(): void {
+    if (!this.#signals || this.#retry !== undefined) return;
+    const wait = Math.min(RETRY_MS * 2 ** this.#failures, MAX_RETRY_MS);
+    this.#retry = setTimeout(() => {
+      this.#retry = undefined;
+      this.#hello(null);
+    }, wait + Math.random() * RETRY_MS);
   }
 }

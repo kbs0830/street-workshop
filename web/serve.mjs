@@ -1,4 +1,4 @@
-// Loopback-only static server for the test page. TypeScript is served with its types
+// Loopback-only static server for the two pages. TypeScript is served with its types
 // stripped by Node, so there is no build step. Usage: node web/serve.mjs [port]
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -13,7 +13,7 @@ const types = {
   '.ts': 'text/javascript',
   '.wasm': 'application/wasm',
 };
-const route = /^\/(?:(index\.html|style\.css|app\.ts|src\/[a-z]+\.ts)|glue\/custom\/(wasm_custom(?:_bg\.wasm|\.js)))$/;
+const route = /^\/(?:((?:index|lab)\.html|(?:style|lab)\.css|(?:app|lab)\.ts|src\/[a-z]+\.ts)|glue\/custom\/(wasm_custom(?:_bg\.wasm|\.js)))$/;
 
 export function createStreetServer(onRequest = () => {}) {
   return createServer(async (req, res) => {

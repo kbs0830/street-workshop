@@ -46,11 +46,20 @@ impl History {
         }
     }
 
+    /// `before` holds the overwritten keys. Undoing a creation writes its marker, one of
+    /// `created`, which nobody else writes.
     pub(crate) fn record<S: Store>(
         &mut self,
         store: &S,
         before: Vec<(String, Option<Val>, Option<Stamp>)>,
+        created: Vec<String>,
     ) {
+        let markers = created.into_iter().map(|key| Change {
+            key,
+            expect: None,
+            value: Some(Val::Int(1)),
+            was: None,
+        });
         let step = before
             .into_iter()
             .filter_map(|(key, value, was)| {
@@ -62,18 +71,9 @@ impl History {
                     was,
                 })
             })
+            .chain(markers)
             .collect();
         self.push(step);
-    }
-
-    /// Undoing a creation writes the marker `key`, which nobody else writes.
-    pub(crate) fn record_creation(&mut self, key: String) {
-        self.push(vec![Change {
-            key,
-            expect: None,
-            value: Some(Val::Int(1)),
-            was: None,
-        }]);
     }
 
     pub(crate) fn can(&self, redo: bool) -> bool {

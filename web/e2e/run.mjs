@@ -1,4 +1,4 @@
-// Real-browser checks and the save latency measurement. Needs the built glue, a Chrome
+// Real-browser checks of the sync engine, on its test page (lab.html), and the save latency measurement. Needs the built glue, a Chrome
 // and a Playwright that are already on the machine; nothing is installed:
 //   PLAYWRIGHT_DIR=<.../node_modules/playwright> CHROME_PATH=<chrome> node web/e2e/run.mjs
 import assert from 'node:assert/strict';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createStreetServer } from '../serve.mjs';
+import { visit, watchServer } from './diagnose.mjs';
 
 const { PLAYWRIGHT_DIR, CHROME_PATH } = process.env;
 assert.ok(PLAYWRIGHT_DIR && CHROME_PATH, 'set PLAYWRIGHT_DIR and CHROME_PATH');
@@ -14,6 +15,8 @@ const { chromium } = await import(pathToFileURL(join(PLAYWRIGHT_DIR, 'index.mjs'
 
 const requests = [];
 const server = createStreetServer((req) => requests.push(`${req.url} ${JSON.stringify(req.headers)}`));
+const watch = watchServer(server);
+const loads = [];
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 // A real profile on disk: an off-the-record context would keep IndexedDB in memory.
@@ -36,15 +39,34 @@ context.on('page', (page) => {
 
 const results = [];
 async function check(name, body) {
+  const before = new Set(context.pages());
+  const length = a && (await blocks(a)).length;
   try {
     await body();
     results.push(`ok    ${name}`);
   } catch (error) {
-    results.push(`FAIL  ${name}: ${String(error.message).split('\n')[0]}`);
-    // Do not let one failure leave the main tab offline for the checks after it.
-    if ((await a?.locator('#toggle').textContent()) === '重新連線') await a.click('#toggle');
+    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}`);
+    await recover(before, length).catch((e) => results.push(`        not recovered: ${e.message.split('\n')[0]}`));
     process.exitCode = 1;
   }
+}
+
+/** After a failure: only `a` and `b`, connected and equal, without blocks the check added. */
+async function recover(before, length) {
+  for (const page of context.pages()) if (!before.has(page)) await page.close();
+  if (!a || !b) return;
+  if ((await a.locator('#toggle').textContent()) !== '重新連線') await click(a, 'toggle');
+  await peers(b, 0);
+  await click(a, 'toggle');
+  await peers(a, 1);
+  await converged(a, b);
+  while ((await blocks(a)).length > length) {
+    const now = (await blocks(a)).length;
+    await select(a, now - 1);
+    await click(a, 'delete');
+    await until('the extra block to go', async () => (await blocks(a)).length < now);
+  }
+  await converged(a, b);
 }
 
 const state = (page, value) => page.waitForSelector(`body[data-state="${value}"]`);
@@ -58,7 +80,8 @@ const click = async (page, id) => {
 };
 const select = (page, i) => page.locator('#segments button').nth(i).click();
 const blocks = (page) => page.locator('#segments button').allTextContents();
-const hashOf = (page) => page.getAttribute('body', 'data-hash');
+// Absent while the page is drawing a change, or only a new connection: wait for the next one.
+const hashOf = async (page) => (await page.waitForFunction(() => document.body.dataset.hash, null, { polling: 20 })).jsonValue();
 const text = (page, id) => page.locator(`#${id}`).textContent();
 
 async function until(what, body, ms = 6000) {
@@ -71,14 +94,14 @@ async function until(what, body, ms = 6000) {
 const converged = (a, b) =>
   until('equal hashes', async () => {
     const [x, y] = [await hashOf(a), await hashOf(b)];
-    return x !== null && x === y;
+    return x === y;
   });
 const shows = (page, list) =>
   until(`blocks ${list}`, async () => (await blocks(page)).join() === list.join());
 
 async function tab(query, hash = '', value = 'ready') {
   const page = await context.newPage();
-  await page.goto(`${origin}/?${query}${hash}`);
+  await visit(page, `${origin}/lab.html?${query}${hash}`, watch, loads);
   await state(page, value);
   return page;
 }
@@ -171,8 +194,68 @@ try {
     await again.close();
   });
 
+  // Tab `a` cannot open new connections here, so only `b` hears from the third tab.
+  await check('an edit that reached only one tab spreads after its author has left', async () => {
+    await peers(a, 1);
+    await converged(a, b);
+    await a.evaluate(() => {
+      globalThis.kept = RTCPeerConnection;
+      globalThis.RTCPeerConnection = class {
+        constructor() {
+          throw new Error('no new connections');
+        }
+      };
+    });
+    try {
+      const d = await tab('device=d', link);
+      await peers(d, 1);
+      await converged(b, d);
+      const before = (await blocks(b)).length;
+      await click(d, 'add-car');
+      await until('the block on B', async () => (await blocks(b)).length === before + 1);
+      await d.close();
+      await peers(b, 1);
+      await converged(a, b);
+      assert.equal((await blocks(a)).length, before + 1);
+      // Leave room in the street for the checks that widen a lane.
+      await select(b, before);
+      await click(b, 'delete');
+      await until('the block to go on A', async () => (await blocks(a)).length === before);
+    } finally {
+      await a.evaluate(() => void (globalThis.RTCPeerConnection = globalThis.kept));
+    }
+  });
+
+  // Whatever the new tab sends after its first hello is lost for two seconds.
+  await check('a handshake that lost its messages is tried again', async () => {
+    const e = await context.newPage();
+    await e.addInitScript(() => {
+      const post = BroadcastChannel.prototype.postMessage;
+      let first;
+      globalThis.lost = 0;
+      BroadcastChannel.prototype.postMessage = function (data) {
+        const now = performance.now();
+        if (first === undefined || now > first + 2000) {
+          first ??= now;
+          return post.call(this, data);
+        }
+        globalThis.lost += 1;
+      };
+    });
+    await visit(e, `${origin}/lab.html?device=e${link}`, watch, loads);
+    await until('lost messages', () => e.evaluate(() => globalThis.lost > 0));
+    await e.waitForSelector('body[data-peers="2"]', { timeout: 25_000 });
+    await converged(a, e);
+    await e.close();
+    await peers(a, 1);
+    await peers(b, 1);
+  });
+
   await check('a wrong key opens nothing and leaves the saved copy alone', async () => {
     const onDisk = async () => JSON.stringify(await dump(a, 'street-workshop-a'));
+    // What the tab before this check added may still be on its way.
+    await peers(a, 1);
+    await converged(a, b);
     await saved(a);
     const record = await onDisk();
     const intruder = await tab('device=a', wrongKey(link), 'broken');
@@ -454,6 +537,8 @@ try {
     await page.close();
   }
 } finally {
+  loads.sort((x, y) => x - y);
+  results.push(`time  page loads: n=${loads.length} median ${loads[loads.length >> 1]} max ${loads.at(-1)} ms`);
   console.log(results.join('\n'));
   if (problems.length) console.log(`problems: ${JSON.stringify(problems.slice(0, 5))}`);
   await context.close();

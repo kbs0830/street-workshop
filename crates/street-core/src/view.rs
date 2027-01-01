@@ -1,34 +1,59 @@
 //! What the screen shows: a pure, total function of the merged document.
 
-use crate::{Entries, Val, position};
+use crate::{BASE, Entries, Val, position};
 use std::collections::BTreeMap;
 
 pub const MIN_TOTAL_CM: u32 = 300;
 pub const MAX_TOTAL_CM: u32 = 10_000;
 pub const MAX_SEGMENT_CM: u32 = 2_000;
-/// Minimum width per segment kind: sidewalk, car, bike, bus, refuge, buffer.
-pub const MIN_CM: [u32; 6] = [150, 280, 150, 300, 100, 30];
+/// Minimum width per segment kind: sidewalk, car, bike, bus lane, refuge, buffer, bus bay.
+pub const MIN_CM: [u32; 7] = [150, 280, 150, 300, 100, 30, 300];
 const MAX_SEGMENTS: usize = 200;
+const MAX_PLANS: usize = 50;
 const MAX_ITEMS: usize = 2_000;
 const MAX_TEXT: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub id: String,
+    /// The plan it belongs to, or `BASE`.
+    pub plan: String,
     pub kind: u8,
     pub width: u32,
     pub position: String,
 }
 
+/// A candidate for the redesign, as wide as the street itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub id: String,
+    pub name: String,
+    pub segments: Vec<Segment>,
+    pub overflow: Vec<Segment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    /// The plan it was put on, or `BASE`.
+    pub plan: String,
+    /// `None` means the junction, not a place on the cross-section.
+    pub at: Option<u32>,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
+    pub title: String,
     pub total: u32,
+    /// The street as it is today.
     pub segments: Vec<Segment>,
     /// Segments that cannot fit even at minimum width. Kept, not deleted.
     pub overflow: Vec<Segment>,
     pub votes: BTreeMap<String, Vec<String>>,
-    pub pins: BTreeMap<String, (u32, String)>,
+    pub pins: BTreeMap<String, Pin>,
     pub notes: BTreeMap<String, String>,
+    /// Candidate plans, oldest first. More than the page allows if people add some offline.
+    pub plans: Vec<Plan>,
 }
 
 fn int(v: Option<&Val>) -> Option<u32> {
@@ -69,16 +94,38 @@ fn retracted(entries: &Entries, prefix: &str, id: &str) -> bool {
             .is_some_and(|(k, _)| k.starts_with(&edits))
 }
 
-/// Segments in display order with their stored (not yet normalised) widths.
-pub fn order(entries: &Entries) -> Vec<Segment> {
+/// Order and id of every plan that is shown, oldest first.
+pub fn plan_list(entries: &Entries) -> Vec<(u32, String)> {
+    let mut list: Vec<_> = ids(entries, "plan", "o")
+        .filter(|id| !id.is_empty() && !retracted(entries, "plan", id))
+        .filter_map(|id| Some((int(entries.get(&format!("plan/{id}/o")))?, id.to_string())))
+        .collect();
+    list.sort();
+    list.truncate(MAX_PLANS);
+    list
+}
+
+/// Segments of one plan in display order with their stored (not yet normalised) widths.
+pub fn order(entries: &Entries, plan: &str) -> Vec<Segment> {
+    let mut list = segments(entries);
+    list.retain(|s| s.plan == plan);
+    list
+}
+
+/// Segments of every plan that is shown, in display order.
+pub fn segments(entries: &Entries) -> Vec<Segment> {
+    let plans = plan_list(entries);
     let mut list: Vec<Segment> = ids(entries, "seg", "k")
         .filter(|id| !retracted(entries, "seg", id))
         .filter_map(|id| {
             let field = |f: &str| entries.get(&format!("seg/{id}/{f}"));
             let kind = u8::try_from(int(field("k"))?).ok()?;
             let position = text(field("p")).filter(|p| position::is_valid(p))?;
-            (usize::from(kind) < MIN_CM.len()).then(|| Segment {
+            let plan = text(field("s")).unwrap_or(BASE);
+            let shown = plan == BASE || plans.iter().any(|p| p.1 == plan);
+            (shown && usize::from(kind) < MIN_CM.len()).then(|| Segment {
                 id: id.into(),
+                plan: plan.into(),
                 kind,
                 width: int(field("w")).unwrap_or(0),
                 position: position.into(),
@@ -133,7 +180,25 @@ impl View {
         let total = int(entries.get("total"))
             .unwrap_or(MIN_TOTAL_CM)
             .clamp(MIN_TOTAL_CM, MAX_TOTAL_CM);
-        let (segments, overflow) = fit(total, order(entries));
+        let mut by_plan: BTreeMap<String, Vec<Segment>> = BTreeMap::new();
+        for s in segments(entries) {
+            by_plan.entry(s.plan.clone()).or_default().push(s);
+        }
+        let mut section = |plan: &str| fit(total, by_plan.remove(plan).unwrap_or_default());
+        let (segments, overflow) = section(BASE);
+        let plans: Vec<Plan> = plan_list(entries)
+            .into_iter()
+            .map(|(_, id)| {
+                let (segments, overflow) = section(&id);
+                let name = short(text(entries.get(&format!("plan/{id}/n"))).unwrap_or(""));
+                Plan {
+                    id,
+                    name,
+                    segments,
+                    overflow,
+                }
+            })
+            .collect();
         let votes = entries
             .range("vote/".to_string()..)
             .take_while(|(k, _)| k.starts_with("vote/"))
@@ -152,9 +217,18 @@ impl View {
             .filter(|id| !retracted(entries, "pin", id))
             .take(MAX_ITEMS)
             .filter_map(|id| {
-                let at = int(entries.get(&format!("pin/{id}/at")))?.min(total);
-                let body = text(entries.get(&format!("pin/{id}/text"))).unwrap_or("");
-                Some((id.into(), (at, short(body))))
+                let field = |f: &str| entries.get(&format!("pin/{id}/{f}"));
+                let at = int(field("at"))?.min(total);
+                let plan = text(field("s")).unwrap_or(BASE);
+                let shown = plan == BASE || plans.iter().any(|p| p.id == plan);
+                shown.then(|| {
+                    let pin = Pin {
+                        plan: plan.into(),
+                        at: field("x").is_none().then_some(at),
+                        text: short(text(field("text")).unwrap_or("")),
+                    };
+                    (id.into(), pin)
+                })
             })
             .collect();
         let notes = ids(entries, "note", "by")
@@ -166,26 +240,30 @@ impl View {
             })
             .collect();
         Self {
+            title: short(text(entries.get("title")).unwrap_or("")),
             total,
             segments,
             overflow,
             votes,
             pins,
             notes,
+            plans,
         }
     }
 
     pub fn is_legal(&self) -> bool {
         (MIN_TOTAL_CM..=MAX_TOTAL_CM).contains(&self.total)
             && self
-                .segments
+                .plans
                 .iter()
-                .all(|s| (min_of(s)..=MAX_SEGMENT_CM).contains(&s.width))
-            && self
-                .segments
-                .iter()
-                .map(|s| u64::from(s.width))
-                .sum::<u64>()
-                <= self.total.into()
+                .map(|p| &p.segments)
+                .chain([&self.segments])
+                .all(|list| {
+                    let sum: u64 = list.iter().map(|s| u64::from(s.width)).sum();
+                    sum <= self.total.into()
+                        && list
+                            .iter()
+                            .all(|s| (min_of(s)..=MAX_SEGMENT_CM).contains(&s.width))
+                })
     }
 }

@@ -13,5 +13,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["app.ts", "src"]
+  "include": ["app.ts", "lab.ts", "src"]
 }
