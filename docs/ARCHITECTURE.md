@@ -1,6 +1,6 @@
 # 架構與 Phase 0 實測（issue #1）
 
-目前採用的同步核心：`custom`（`crates/crdt-custom`，第 6～9 節）。`loro`、`automerge` 只留作對照量測（第 1～5 節是第一輪紀錄）。
+目前採用的同步核心：`custom`（`crates/crdt-custom`，第 6～9 節）。存檔、加密、撤銷與游標見 [SYNC.md](SYNC.md)（issue #2）。`loro`、`automerge` 只留作對照量測（第 1～5 節是第一輪紀錄）。
 
 ## 1. 判定標準（量測前寫定，量完不可改）
 
@@ -191,3 +191,10 @@ G1～G7、1.3～1.5 的門檻與量法照舊，三個候選用同一套測試與
 ## 9. 第二輪沒驗證
 
 NAT 穿透、`wasm-opt`、手機與其他瀏覽器、IndexedDB、跨版本檔案相容、接近滿載時的合併時間、`cargo-fuzz`／Miri、CI 在 GitHub 上實跑。`cargo deny` 以本機快取的漏洞庫（2026-12-30）離線檢查。
+
+## 10. issue #2 之後的核心
+
+- 第 6.2、6.3 節的計數與順序改為 `lamport ∥ 刪除位元 ∥ 修訂`，格式改名 `SWC2`，原因與規則見 [SYNC.md](SYNC.md) 第 5 節。第 6.1 節的判定標準沒有動。
+- `custom` 以第 1 節量法重跑：WASM gzip 66.6 KiB（bindgen 後 60.4 KiB）、合併中位數 0.16 ms、快照 12.8 KiB、linear memory 1.25 MiB、2,710 個壞輸入 trap 0 次。第 7 節的數字是改動前的版本。
+- 第 3 節 1.5 的驗證頁（`/?lib=…`）已換成同步引擎的驗證頁，要重看舊頁請看 git 歷史。
+- 第 5、9 節列的「IndexedDB」「TypeScript 前端骨架」已在 issue #2 處理；其餘仍未驗證。
