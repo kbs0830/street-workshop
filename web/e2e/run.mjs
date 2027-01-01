@@ -171,8 +171,65 @@ try {
     await again.close();
   });
 
+  // Tab `a` cannot open new connections here, so only `b` hears from the third tab.
+  await check('an edit that reached only one tab spreads after its author has left', async () => {
+    await peers(a, 1);
+    await converged(a, b);
+    await a.evaluate(() => {
+      globalThis.kept = RTCPeerConnection;
+      globalThis.RTCPeerConnection = class {
+        constructor() {
+          throw new Error('no new connections');
+        }
+      };
+    });
+    try {
+      const d = await tab('device=d', link);
+      await peers(d, 1);
+      await converged(b, d);
+      const before = (await blocks(b)).length;
+      await click(d, 'add-car');
+      await until('the block on B', async () => (await blocks(b)).length === before + 1);
+      await d.close();
+      await peers(b, 1);
+      await converged(a, b);
+      assert.equal((await blocks(a)).length, before + 1);
+      // Leave room in the street for the checks that widen a lane.
+      await select(b, before);
+      await click(b, 'delete');
+      await until('the block to go on A', async () => (await blocks(a)).length === before);
+    } finally {
+      await a.evaluate(() => void (globalThis.RTCPeerConnection = globalThis.kept));
+    }
+  });
+
+  // Whatever the new tab sends after its first hello is lost for two seconds.
+  await check('a handshake that lost its messages is tried again', async () => {
+    const e = await context.newPage();
+    await e.addInitScript(() => {
+      const post = BroadcastChannel.prototype.postMessage;
+      let first = 0;
+      globalThis.lost = 0;
+      BroadcastChannel.prototype.postMessage = function (data) {
+        first ||= performance.now();
+        if (performance.now() === first || performance.now() > first + 2000) return post.call(this, data);
+        globalThis.lost += 1;
+      };
+    });
+    await e.goto(`${origin}/lab.html?device=e${link}`);
+    await until('lost messages', () => e.evaluate(() => globalThis.lost > 0));
+    await e.waitForSelector('body[data-peers="2"]', { timeout: 25_000 });
+    await converged(a, e);
+    await e.close();
+    await peers(a, 1);
+    await peers(b, 1);
+  });
+
   await check('a wrong key opens nothing and leaves the saved copy alone', async () => {
     const onDisk = async () => JSON.stringify(await dump(a, 'street-workshop-a'));
+    // What the tab before this check added may still be on its way.
+    await peers(a, 1);
+    await converged(a, b);
     await saved(a);
     const record = await onDisk();
     const intruder = await tab('device=a', wrongKey(link), 'broken');

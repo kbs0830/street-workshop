@@ -108,8 +108,7 @@ export async function startSession(hooks: Hooks) {
 
   const mesh = new Mesh(key, room, roomHex, {
     open: (peer) => {
-      // Tell the peer what we hold; it answers with what we are missing.
-      mesh.send(KIND.have, doc ? doc.version() : new Uint8Array(0), peer);
+      ask(peer);
       announce();
       render();
     },
@@ -213,7 +212,8 @@ export async function startSession(hooks: Hooks) {
     } else if (kind === KIND.have) {
       if (!doc) return;
       try {
-        mesh.send(KIND.update, data.length ? doc.export_since(data) : doc.snapshot(), peer);
+        const missing = data.length ? doc.export_since(data) : doc.snapshot();
+        if (missing.length > EMPTY_UPDATE) mesh.send(KIND.update, missing, peer);
       } catch (error) {
         hooks.note(`回覆對方失敗：${reason(error)}`);
       }
@@ -328,11 +328,20 @@ export async function startSession(hooks: Hooks) {
     }
   }
 
+  /** Tells one peer, or all, what we hold; they answer with what we are missing. */
+  function ask(peer?: string): void {
+    mesh.send(KIND.have, doc ? doc.version() : new Uint8Array(0), peer);
+  }
   function announce(): void {
     mesh.send(KIND.presence, encodePresence({ name: myName, ...pointer, seq: ++seq }));
   }
   const announceSoon = throttle(announce, 100);
-  setInterval(announce, 2000);
+  setInterval(() => {
+    announce();
+    // An edit goes only to the tabs its author is connected to. If the author leaves before
+    // reaching everyone, the others get it from each other here.
+    ask();
+  }, 2000);
   setInterval(() => presence.expire(Date.now()) && hooks.presence(), 1000);
 
   /** Drawn in a later task, so that a save is already under way before the page lays out. */
@@ -391,6 +400,7 @@ export async function startSession(hooks: Hooks) {
     }
     onDisk = doc.version();
     logged = stored.log.length;
+    document.body.dataset['saved'] = 'yes';
     state('ready');
   } else if (creating) {
     // Built under a throwaway id, so the starting blocks are not on this session's undo list.
