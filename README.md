@@ -8,9 +8,15 @@
 - **Target Stack (2027 Standards)**: Rust CRDT (`crates/crdt-custom`, WASM) · Local-First (IndexedDB) · WebRTC / Lightweight Signaling · TypeScript · React 19
 - **Author**: [@kbs0830](https://github.com/kbs0830) · [kbs0830.com](https://kbs0830.com)
 
-## What It Does / 核心功能
+## Status / 目前進度
 
-- **True Local-First Architecture** — Every edit is persisted immediately in local IndexedDB via a Rust CRDT (`crates/crdt-custom` compiled to WASM). Works completely offline and merges concurrent edits automatically with zero conflicts.
+**Phase 0 (prototype), not usable as an app yet.** What exists today: the sync core, its tests and benchmarks, offline export/import files, and a bare test page that syncs two tabs of the same browser over WebRTC.
+
+目前是第一階段的原型，還不是可以用的工具。已完成：同步核心、測試與量測、離線匯出／匯入檔，以及同一瀏覽器兩個分頁以 WebRTC 同步的驗證頁。下面的功能都還沒做。
+
+## Planned features / 規劃中的功能
+
+- **True Local-First Architecture** — Every edit will be persisted immediately in local IndexedDB via a Rust CRDT (`crates/crdt-custom` compiled to WASM). Meant to work offline and merge concurrent edits automatically.
 - **Zero-Account Collaborative Rooms** — Share a room link (with optional E2E room key in URL `#fragment` so signaling servers never see content) to co-design a street cross-section, pin hazard notes, and vote on trade-offs with 5–20 residents, planners, or students simultaneously.
 - **Interoperable Street Schema** — Compatible with Taiwan human-centered street width budgets (PPHPD person capacity, pedestrian crossing time, refuge island diagnostics) and exports a printable **A4 Consensus Proposal PDF** summarizing all participants' votes and before/after layouts.
 
@@ -21,7 +27,7 @@ Phase 0 實測後採用的候選是 `custom`（`crates/crdt-custom`，每個鍵�
 ## Roadmap / 開發藍圖
 
 See [GitHub Issues](https://github.com/kbs0830/street-workshop/issues) for phased milestones:
-1. Phase 0: Rust CRDT (`loro-crdt` vs `automerge`) WASM bundle size, IndexedDB persistence & WebRTC NAT-traversal benchmark
+1. Phase 0: sync core selection (`loro`, `automerge`, `custom`) measured; IndexedDB persistence and WebRTC NAT traversal not tested yet
 2. Core Sync Engine: Conflict-free street document schema (segments, pins, votes, presence cursors) + local offline replay tests
 3. Collaborative Workshop UI: Live multi-cursor street editor, hazard pinning, ranked voting & A4 Consensus PDF export
 4. Privacy, E2EE & 2027 Web Standards: Fragment-key E2EE, strict CSP, bilingual `zh-TW`/`en`, WCAG 2.2 AA & `forced-colors`
