@@ -1,5 +1,11 @@
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
+/** For live regions: writing the same text again would make screen readers repeat it. */
+export function setText(id: string, text: string): void {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
+}
+
 type Props = { class?: string; text?: string; data?: Record<string, string>; attributes?: Record<string, string> };
 /** Builds an element. Text always goes in as text, never as markup. */
 export function make<K extends keyof HTMLElementTagNameMap>(
@@ -23,12 +29,15 @@ export function button(text: string, onclick: () => void, props: Props = {}): HT
   return el;
 }
 
-/** Replaces the children, keeping keyboard focus on the one with the same `data-key`. */
+/**
+ * Replaces the children, keeping keyboard focus on the one with the same `data-key`. If it is
+ * gone, the focus goes to the parent when that can take it.
+ */
 export function refill(parent: HTMLElement, ...children: (Node | string)[]): void {
   const active = document.activeElement;
   const key = active instanceof HTMLElement && parent.contains(active) ? active.dataset['key'] : undefined;
   parent.replaceChildren(...children);
   if (key === undefined) return;
   const next = [...parent.querySelectorAll<HTMLElement>('[data-key]')].find((e) => e.dataset['key'] === key);
-  next?.focus({ preventScroll: true });
+  (next ?? parent).focus({ preventScroll: true });
 }

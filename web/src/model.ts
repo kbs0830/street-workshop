@@ -1,19 +1,21 @@
 // The document as the page uses it. Names and texts in it are typed by participants: they
 // are untrusted and only ever shown with textContent.
+import { t } from './i18n.ts';
 import type { Room } from './types.ts';
 
-/** Same order as the core's segment kinds (`MIN_CM` in crates/street-core/src/view.rs). */
+/** Same order as the core's segment kinds (`MIN_CM` in crates/street-core/src/view.rs). Names: `kindName`. */
 export const KINDS = [
-  { key: 'sidewalk', label: '人行道', min: 150, usual: 250, fill: '#ddd5c6' },
-  { key: 'car', label: '車道', min: 280, usual: 300, fill: '#c9ccd2' },
-  { key: 'bike', label: '自行車道', min: 150, usual: 200, fill: '#b9dcc4' },
-  { key: 'bus-lane', label: '公車道', min: 300, usual: 350, fill: '#e9c5b8' },
-  { key: 'refuge', label: '庇護島', min: 100, usual: 150, fill: '#d3e0a2' },
-  { key: 'buffer', label: '設施帶', min: 30, usual: 100, fill: '#a9cfc9' },
-  { key: 'bus-bay', label: '公車彎', min: 300, usual: 300, fill: '#f0d99a' },
+  { key: 'sidewalk', min: 150, usual: 250, fill: '#ddd5c6' },
+  { key: 'car', min: 280, usual: 300, fill: '#c9ccd2' },
+  { key: 'bike', min: 150, usual: 200, fill: '#b9dcc4' },
+  { key: 'bus-lane', min: 300, usual: 350, fill: '#e9c5b8' },
+  { key: 'refuge', min: 100, usual: 150, fill: '#d3e0a2' },
+  { key: 'buffer', min: 30, usual: 100, fill: '#a9cfc9' },
+  { key: 'bus-bay', min: 300, usual: 300, fill: '#f0d99a' },
 ] as const;
 export type KindKey = (typeof KINDS)[number]['key'];
 export const KIND_INDEX = Object.fromEntries(KINDS.map((k, i) => [k.key, i])) as Record<KindKey, number>;
+export const kindName = (kind: number): string => t().kinds[KINDS[kind]!.key];
 
 export const MIN_TOTAL = 300;
 export const MAX_TOTAL = 10_000;
@@ -22,8 +24,8 @@ export const MAX_BLOCKS = 200;
 export const MAX_PLANS = 4;
 
 export type Block = { id: string; kind: number; width: number };
-/** `id` is empty for the street as it is today. */
-export type Section = { id: string; name: string; blocks: Block[]; overflow: Block[] };
+/** `id` is empty for the street as it is today. `name` is for reading, `stored` is what people typed. */
+export type Section = { id: string; name: string; stored: string; blocks: Block[]; overflow: Block[] };
 export type Pin = { id: string; plan: string; at: number | null; text: string };
 export type Model = {
   title: string;
@@ -39,7 +41,7 @@ const WIDTH = 6;
 
 export function readModel(room: Pick<Room, 'rows'>): Model {
   const cells = room.rows();
-  const base: Section = { id: '', name: '現況', blocks: [], overflow: [] };
+  const base: Section = { id: '', name: t().today, stored: '', blocks: [], overflow: [] };
   const sections = new Map([['', base]]);
   const model: Model = { title: '', total: MIN_TOTAL, base, plans: [], votes: new Map(), pins: [] };
   for (let i = 0; i < cells.length; i += WIDTH) {
@@ -48,7 +50,7 @@ export function readModel(room: Pick<Room, 'rows'>): Model {
       model.total = Number(a);
       model.title = b;
     } else if (type === 'plan') {
-      const plan: Section = { id: a, name: b.trim() || '未命名方案', blocks: [], overflow: [] };
+      const plan: Section = { id: a, name: b.trim() || t().unnamed, stored: b, blocks: [], overflow: [] };
       model.plans.push(plan);
       sections.set(a, plan);
     } else if (type === 'seg') {
@@ -65,7 +67,7 @@ export function readModel(room: Pick<Room, 'rows'>): Model {
   for (const plan of model.plans) {
     const n = (seen.get(plan.name) ?? 0) + 1;
     seen.set(plan.name, n);
-    if (n > 1) plan.name = `${plan.name}（${n}）`;
+    if (n > 1) plan.name = t().sameName(plan.name, n);
   }
   const rank = new Map([...sections.keys()].map((id, i) => [id, i]));
   model.pins.sort(

@@ -1,5 +1,5 @@
 // A test page for the sync engine, not the workshop interface (that is app.ts).
-import { KINDS } from './src/model.ts';
+import { kindName } from './src/model.ts';
 import { startSession } from './src/session.ts';
 import type { Session } from './src/session.ts';
 import type { Room } from './src/types.ts';
@@ -105,7 +105,7 @@ function draw(): void {
       button.type = 'button';
       button.className = `kind-${kinds[i]}`;
       button.style.flexGrow = String(widths[i]);
-      button.textContent = `${KINDS[kinds[i]!]!.label} ${widths[i]}`;
+      button.textContent = `${kindName(kinds[i]!)} ${widths[i]}`;
       button.setAttribute('aria-pressed', String(id === selected));
       button.onclick = () => {
         selected = id;
@@ -136,9 +136,9 @@ startSession({
       banner('fatal', '房間連結格式不對。請向分享的人要完整的連結，或開一個新房間。');
     }
   },
-  saveError: (text) => banner('save-error', text),
+  saveError: (text) => banner('save-error', text?.() ?? ''),
   broken(text, aside) {
-    banner('fatal', text);
+    banner('fatal', text());
     $('set-aside').hidden = false;
     $('set-aside').onclick = aside;
   },

@@ -1,5 +1,6 @@
 // Cursors and selections. Never stored. Everything received is untrusted text: it is
 // validated here and only ever shown with textContent.
+import { t } from './i18n.ts';
 import type { Bytes } from './types.ts';
 
 export type Presence = {
@@ -11,6 +12,13 @@ export type Presence = {
 };
 
 const MAX_NAME = 24;
+
+/** What goes over the wire is the same in every language; `shownName` translates it. */
+export const anonymousName = (n: number): string => `參與者 #${n}`;
+export function shownName(name: string): string {
+  const n = /^參與者 #(\d{1,2})$/.exec(name)?.[1];
+  return n ? t().participant(n) : name;
+}
 
 const unit = (v: unknown): v is number | null =>
   v === null || (typeof v === 'number' && v >= 0 && v <= 1);
