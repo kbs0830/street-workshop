@@ -1,13 +1,15 @@
 // Real-browser checks of the workshop page: several tabs editing, pinning and voting, offline
 // work, a phone, and the printed proposal. Same needs as run.mjs; nothing is installed:
 //   PLAYWRIGHT_DIR=<.../node_modules/playwright> CHROME_PATH=<chrome> node web/e2e/workshop.mjs
-// SHOTS=<directory> also keeps screenshots and the PDF; SLOW=6 imitates a slow computer.
+// SHOTS=<directory> also keeps screenshots and the PDF; SLOW=6 imitates a slow computer;
+// STREETS=100 first opens that many streets in three tabs each, to catch a connection that fails.
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createStreetServer } from '../serve.mjs';
+import { connectionReport, connectionTimes, traceConnections } from './diagnose.mjs';
 import { readQr, sampleQr } from '../test/qrread.ts';
 
 const { PLAYWRIGHT_DIR, CHROME_PATH, SHOTS } = process.env;
@@ -38,9 +40,18 @@ await context.addInitScript(() =>
   addEventListener('securitypolicyviolation', (e) => console.error(`CSP ${e.disposition}: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`)),
 );
 
+await context.addInitScript(traceConnections);
+
 /** Every check starts alone: no tab of an earlier one, and nothing it stored, such as the language. */
 const blank = context.pages()[0] ?? (await context.newPage());
 const storage = await context.newCDPSession(blank);
+const opened = [];
+/** Notes how long the connections of the open tabs took; a slow one is shown even if nothing failed. */
+async function noteConnections(name) {
+  const times = await connectionTimes(context);
+  opened.push(...times.opened);
+  if (times.report) results.push(`slow connection during: ${name}\n${times.report}`);
+}
 async function startOver() {
   for (const page of context.pages()) if (page !== blank) await page.close();
   await storage.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
@@ -55,8 +66,9 @@ async function check(name, body) {
     await startOver();
     await body();
     results.push(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
+    await noteConnections(name);
   } catch (error) {
-    results.push(`FAIL  ${name}: ${String(error.message).split('\n').slice(0, 12).join(' | ')}`);
+    results.push(`FAIL  ${name}: ${String(error.message).split('\n').slice(0, 12).join(' | ')}\n${await connectionReport(context)}`);
     process.exitCode = 1;
   }
 }
@@ -161,7 +173,11 @@ const shot = (page, name, options = {}) =>
 
 const START = ['人行道 2', '車道 3.5', '車道 3.5', '車道 3.5', '車道 3.5', '人行道 2'];
 
+const STREETS = Number(process.env.STREETS ?? 0);
+
 try {
+  for (let i = 1; i <= STREETS; i++) await check(`street ${i} of ${STREETS}`, () => street('a', 'b', 'c'));
+
   await check('three tabs show the same street', async () => {
     const [a, b, c] = await street('a', 'b', 'c');
     for (const page of [a, b, c]) await shows(page, START);
@@ -753,6 +769,8 @@ try {
     assert.deepEqual(problems, []);
   });
 } finally {
+  opened.sort((x, y) => x - y);
+  results.push(`time  connections: n=${opened.length} median ${opened[opened.length >> 1]} p95 ${opened[Math.floor(opened.length * 0.95)]} max ${opened.at(-1)} ms`);
   console.log(results.join('\n'));
   if (problems.length) console.log(`problems: ${JSON.stringify(problems.slice(0, 5))}`);
   await context.close();

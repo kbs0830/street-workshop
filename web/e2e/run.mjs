@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createStreetServer } from '../serve.mjs';
-import { visit, watchServer } from './diagnose.mjs';
+import { connectionReport, traceConnections, visit, watchServer } from './diagnose.mjs';
 
 const { PLAYWRIGHT_DIR, CHROME_PATH } = process.env;
 assert.ok(PLAYWRIGHT_DIR && CHROME_PATH, 'set PLAYWRIGHT_DIR and CHROME_PATH');
@@ -42,6 +42,8 @@ await context.addInitScript(() =>
   addEventListener('securitypolicyviolation', (e) => console.error(`CSP ${e.disposition}: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`)),
 );
 
+await context.addInitScript(traceConnections);
+
 const results = [];
 async function check(name, body) {
   const before = new Set(context.pages());
@@ -50,7 +52,7 @@ async function check(name, body) {
     await body();
     results.push(`ok    ${name}`);
   } catch (error) {
-    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}`);
+    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}\n${await connectionReport(context)}`);
     await recover(before, length).catch((e) => results.push(`        not recovered: ${e.message.split('\n')[0]}`));
     process.exitCode = 1;
   }
