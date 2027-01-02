@@ -52,7 +52,6 @@ export class Mesh {
   #outbox: Promise<unknown> = Promise.resolve();
   #signalsIn: Promise<unknown> = Promise.resolve();
   #messageId = 0;
-  #certificate: RTCCertificate | null = null;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #retryAt = Infinity;
   /** Handshakes with each peer that failed since a connection with it opened. */
@@ -77,13 +76,6 @@ export class Mesh {
     if (this.#signals) return;
     // A new id each time, so nothing left over from an earlier connection matches.
     this.#me = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
-    // Chrome makes a certificate for each connection in the background and sometimes refuses
-    // setLocalDescription because it is not there yet ("no identity available"). One made before
-    // the first signal is handled avoids that; without it the browser makes its own, as before.
-    this.#signalsIn = this.#signalsIn
-      .then(() => RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' } as EcKeyGenParams))
-      .then((made) => void (this.#certificate = made))
-      .catch(() => {});
     this.#signals = new BroadcastChannel(this.#channelName);
     this.#signals.onmessage = ({ data }) => {
       this.#signalsIn = this.#signalsIn.then(() => this.#receiveSignal(data)).catch(() => {});
@@ -190,9 +182,7 @@ export class Mesh {
 
   #connect(id: string): Peer | null {
     if (this.#peers.size >= MAX_PEERS) return null;
-    const own = this.#certificate;
-    // The constructor throws for one that has expired (after 30 days in Chrome).
-    const pc = new RTCPeerConnection({ iceServers: [], certificates: own && own.expires > Date.now() ? [own] : [] });
+    const pc = new RTCPeerConnection({ iceServers: [] });
     const peer: Peer = { pc, channel: null, parts: new Reassembler(), inbox: Promise.resolve(), steps: Promise.resolve(), ready: false };
     this.#peers.set(id, peer);
     pc.onicecandidate = (e) =>
