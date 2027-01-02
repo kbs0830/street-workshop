@@ -19,6 +19,7 @@ type Peer = {
   channel: RTCDataChannel | null;
   parts: Reassembler;
   inbox: Promise<unknown>;
+  steps: Promise<unknown>;
   ready: boolean;
 };
 
@@ -31,9 +32,12 @@ export type Events = {
 };
 
 const MAX_PEERS = 24;
-const CONNECT_MS = 10_000;
+// Connections between tabs open in 11 ms (median of 917 on a shared runner, the slowest 78 ms), so
+// two seconds without one means that a step was lost. A slow network gets twice the time after
+// each failure with the same peer, so an attempt is not cut short again and again.
+const CONNECT_MS = 2000;
 const RETRY_MS = 500;
-const MAX_RETRY_MS = 30_000;
+const MAX_WAIT_MS = 30_000;
 const ID = /^[0-9a-f]{16}$/;
 const DATA_KINDS = [KIND.have, KIND.update, KIND.presence] as const;
 
@@ -49,8 +53,9 @@ export class Mesh {
   #signalsIn: Promise<unknown> = Promise.resolve();
   #messageId = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
-  /** Handshakes that failed since the last connection that opened. */
-  #failures = 0;
+  #retryAt = Infinity;
+  /** Handshakes with each peer that failed since a connection with it opened. */
+  #failures = new Map<string, number>();
 
   constructor(key: CryptoKey, room: bigint, roomHex: string, events: Events) {
     this.#key = key;
@@ -82,8 +87,8 @@ export class Mesh {
     this.#signals?.close();
     this.#signals = null;
     clearTimeout(this.#retry);
-    this.#retry = undefined;
-    this.#failures = 0;
+    this.#retryAt = Infinity;
+    this.#failures.clear();
     for (const id of [...this.#peers.keys()]) this.#drop(id);
   }
 
@@ -137,26 +142,48 @@ export class Mesh {
       }
       const peer = this.#connect(s.from);
       if (!peer) return;
-      this.#attach(s.from, peer, peer.pc.createDataChannel('crdt'));
-      await peer.pc.setLocalDescription();
-      this.#signal({ from: this.#me, to: s.from, type: 'offer', sdp: peer.pc.localDescription!.sdp });
-    } else if (s.type === 'offer' && !known && !offers) {
+      this.#step(s.from, peer, async () => {
+        this.#attach(s.from, peer, peer.pc.createDataChannel('crdt'));
+        await peer.pc.setLocalDescription();
+        this.#signal({ from: this.#me, to: s.from, type: 'offer', sdp: peer.pc.localDescription!.sdp });
+      });
+    } else if (s.type === 'offer' && !offers && !known?.ready) {
+      // The other side only offers again after giving up on the connection this one still waits for.
+      if (known) this.#forget(s.from, known);
       const peer = this.#connect(s.from);
       if (!peer) return;
-      await peer.pc.setRemoteDescription({ type: 'offer', sdp: s.sdp! });
-      await peer.pc.setLocalDescription();
-      this.#signal({ from: this.#me, to: s.from, type: 'answer', sdp: peer.pc.localDescription!.sdp });
-    } else if (s.type === 'answer' && known?.pc.signalingState === 'have-local-offer') {
-      await known.pc.setRemoteDescription({ type: 'answer', sdp: s.sdp! });
-    } else if (s.type === 'ice' && known?.pc.remoteDescription) {
-      await known.pc.addIceCandidate(s.candidate);
+      this.#step(s.from, peer, async () => {
+        await peer.pc.setRemoteDescription({ type: 'offer', sdp: s.sdp! });
+        await peer.pc.setLocalDescription();
+        this.#signal({ from: this.#me, to: s.from, type: 'answer', sdp: peer.pc.localDescription!.sdp });
+      });
+    } else if (s.type === 'answer' && known) {
+      this.#step(s.from, known, async () => {
+        if (known.pc.signalingState === 'have-local-offer') await known.pc.setRemoteDescription({ type: 'answer', sdp: s.sdp! });
+      });
+    } else if (s.type === 'ice' && known) {
+      this.#step(s.from, known, async () => {
+        // One candidate the browser does not take leaves the others.
+        if (known.pc.remoteDescription) await known.pc.addIceCandidate(s.candidate).catch(() => {});
+      });
     }
+  }
+
+  /**
+   * One step of a handshake, after the earlier ones of the same peer. The browser may refuse a step
+   * without a reason on our side; the connection would then wait for a message nobody sends, so it
+   * is given up at once. A queue per peer: a step of a closed connection never settles.
+   */
+  #step(id: string, peer: Peer, run: () => Promise<void>): void {
+    peer.steps = peer.steps
+      .then(() => (this.#peers.get(id) === peer ? run() : undefined))
+      .catch(() => this.#peers.get(id) === peer && this.#drop(id));
   }
 
   #connect(id: string): Peer | null {
     if (this.#peers.size >= MAX_PEERS) return null;
     const pc = new RTCPeerConnection({ iceServers: [] });
-    const peer: Peer = { pc, channel: null, parts: new Reassembler(), inbox: Promise.resolve(), ready: false };
+    const peer: Peer = { pc, channel: null, parts: new Reassembler(), inbox: Promise.resolve(), steps: Promise.resolve(), ready: false };
     this.#peers.set(id, peer);
     pc.onicecandidate = (e) =>
       e.candidate && this.#signal({ from: this.#me, to: id, type: 'ice', candidate: e.candidate.toJSON() });
@@ -165,7 +192,8 @@ export class Mesh {
     };
     pc.ondatachannel = (e) => this.#attach(id, peer, e.channel);
     // An offer nobody answers (a replayed one, or a tab that left) does not stay around.
-    setTimeout(() => !peer.ready && this.#peers.get(id) === peer && this.#drop(id), CONNECT_MS);
+    const wait = Math.min(CONNECT_MS * 2 ** (this.#failures.get(id) ?? 0), MAX_WAIT_MS);
+    setTimeout(() => !peer.ready && this.#peers.get(id) === peer && this.#drop(id), wait);
     return peer;
   }
 
@@ -174,7 +202,7 @@ export class Mesh {
     channel.binaryType = 'arraybuffer';
     channel.onopen = () => {
       peer.ready = true;
-      this.#failures = 0;
+      this.#failures.delete(id);
       this.#events.open(id);
     };
     channel.onclose = () => this.#peers.get(id) === peer && this.#drop(id);
@@ -191,27 +219,34 @@ export class Mesh {
     };
   }
 
-  #drop(id: string): void {
-    const peer = this.#peers.get(id);
-    if (!peer) return;
+  #forget(id: string, peer: Peer): void {
     this.#peers.delete(id);
     peer.channel?.close();
     peer.pc.close();
+  }
+
+  #drop(id: string): void {
+    const peer = this.#peers.get(id);
+    if (!peer) return;
+    this.#forget(id, peer);
     if (peer.ready) this.#events.close(id);
-    else this.#failures += 1;
-    this.#askAgain();
+    else if (this.#signals) this.#failures.set(id, (this.#failures.get(id) ?? 0) + 1);
+    this.#askAgain(RETRY_MS * 2 ** Math.max(0, (this.#failures.get(id) ?? 0) - 1));
   }
 
   /**
    * Still online: say hello again, in case only this connection broke or never opened. Tabs that
-   * left do not answer, so this ends by itself; one hello at a time, further apart after each failure.
+   * left do not answer, so this ends by itself. One hello at a time, further apart after each
+   * failure with the same peer; the peer that can be asked soonest decides.
    */
-  #askAgain(): void {
-    if (!this.#signals || this.#retry !== undefined) return;
-    const wait = Math.min(RETRY_MS * 2 ** this.#failures, MAX_RETRY_MS);
+  #askAgain(after: number): void {
+    const wait = Math.min(after, MAX_WAIT_MS) + Math.random() * RETRY_MS;
+    if (!this.#signals || this.#retryAt <= performance.now() + wait) return;
+    clearTimeout(this.#retry);
+    this.#retryAt = performance.now() + wait;
     this.#retry = setTimeout(() => {
-      this.#retry = undefined;
+      this.#retryAt = Infinity;
       this.#hello(null);
-    }, wait + Math.random() * RETRY_MS);
+    }, wait);
   }
 }

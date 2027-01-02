@@ -148,19 +148,22 @@ export function traceConnections() {
       }
       super.close();
     }
-    async addIceCandidate(candidate) {
+  };
+  for (const step of ['setLocalDescription', 'setRemoteDescription', 'addIceCandidate']) {
+    const native = Native.prototype[step];
+    Native.prototype[step] = async function (...given) {
       try {
-        await super.addIceCandidate(candidate);
+        await native.apply(this, given);
       } catch (error) {
-        note(`pc${this.street.n} refused a candidate: ${error.name}`);
+        note(`pc${this.street.n} refused ${step}: ${error.name}: ${error.message.slice(0, 200)}`);
         throw error;
       }
-    }
-  };
-  /** How long every connection took to open; `slow` if one needed, or waited in vain, for over 3 s. */
+    };
+  }
+  /** How long every connection took to open; `slow` if one needed over a second or never opened. */
   globalThis.streetOpened = () => ({
     opened: open.filter((e) => e.openedMs !== null).map((e) => e.openedMs),
-    slow: open.some((e) => (e.openedMs ?? e.closedMs ?? performance.now() - e.from) > 3000),
+    slow: open.some((e) => (e.openedMs === null ? e.closedMs !== null || performance.now() - e.from > 1000 : e.openedMs > 1000)),
   });
   globalThis.streetTrace = async () => {
     const connections = [];
