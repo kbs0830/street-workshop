@@ -145,6 +145,18 @@ thead th { font-weight: 600; }
 dialog { max-width: min(34rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-radius: 0.5rem; background: var(--card); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 
+/* A phone: the street has to end in the upper half of the screen, also when the font is so wide
+   that the title and the plans take two lines each. */
+@media (max-width: 40rem) {
+  #screen { padding-top: 0.5rem; }
+  #screen > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.5rem; margin-bottom: 0.5rem; }
+  #screen h1 { font-size: 1.125rem; line-height: 1.25; }
+  #peers { grid-area: 2 / 1; line-height: 1.25; }
+  #language { grid-area: 1 / 2 / 3 / 3; align-self: start; }
+  #screen > header > .grow { grid-area: 3 / 1 / 4 / 3; margin-top: 0.25rem; }
+  .tabs button { padding-inline: 0.5rem; }
+}
+
 @media (min-width: 64rem) {
   main { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
   #editor { grid-column: 1 / 3; }
