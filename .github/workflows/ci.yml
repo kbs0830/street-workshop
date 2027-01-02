@@ -75,4 +75,4 @@ jobs:
           export PLAYWRIGHT_DIR="$PWD/web/e2e/node_modules/playwright-core" CHROME_PATH="$(command -v google-chrome)"
           google-chrome --version
           node web/e2e/run.mjs
-          node web/e2e/workshop.mjs
+          STREETS=150 node web/e2e/workshop.mjs # temporary: collects evidence for a connection that timed out
