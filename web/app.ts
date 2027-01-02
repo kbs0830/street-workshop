@@ -1,14 +1,18 @@
 // The workshop page: one cross-section at a time on top, and under it the indicators, the
 // pins, the vote and the printed proposal. Saving, encryption and syncing are in session.ts.
-import { $, button, make, refill } from './src/dom.ts';
+import { $, button, make, refill, setText } from './src/dom.ts';
 import { drawSection } from './src/drawing.ts';
-import { assess, seconds, WALKING } from './src/metrics.ts';
+import { language, saveLanguage, savedLanguage, t, translatePage, useLanguage } from './src/i18n.ts';
+import type { Text } from './src/i18n.ts';
+import { assess, WALKING } from './src/metrics.ts';
 import type { Metrics } from './src/metrics.ts';
 import {
-  candidates, clip, KIND_INDEX, KINDS, MAX_BLOCK, MAX_BLOCKS, MAX_PLANS, MAX_TOTAL, metres, MIN_TOTAL, readModel, sectionOf, used,
+  candidates, clip, KIND_INDEX, kindName, KINDS, MAX_BLOCK, MAX_BLOCKS, MAX_PLANS, MAX_TOTAL, metres, MIN_TOTAL, readModel, sectionOf, used,
 } from './src/model.ts';
 import type { Block, Model, Section } from './src/model.ts';
-import { buildProposal, peopleText, roundsTable, verdict } from './src/proposal.ts';
+import { News } from './src/news.ts';
+import { shownName, throttle } from './src/presence.ts';
+import { buildProposal, peopleText, roundsTable, secondsText, verdict } from './src/proposal.ts';
 import { MAX_BYTES, parseSection, writeSection } from './src/sectionfile.ts';
 import { download, startSession } from './src/session.ts';
 import type { Session } from './src/session.ts';
@@ -33,8 +37,10 @@ function note(text: string): void {
   clearTimeout(clearing);
   clearing = setTimeout(() => ($('message').textContent = ''), 10_000);
 }
-function banner(id: 'fatal' | 'save-error', text: string): void {
-  $(id).textContent = text;
+const banners = new Map<'fatal' | 'save-error', Text | null>();
+function banner(id: 'fatal' | 'save-error', text: Text | null): void {
+  banners.set(id, text);
+  setText(id, text?.() ?? '');
   $(id).hidden = !text;
 }
 function setValue(field: HTMLInputElement, value: string): void {
@@ -60,12 +66,12 @@ function show(plan: string): void {
 // ---- editing blocks ----
 
 function setWidth(block: Block, wanted: number): void {
-  const { min, label } = KINDS[block.kind]!;
+  const { min } = KINDS[block.kind]!;
   const most = Math.min(MAX_BLOCK, block.width + Math.max(0, room()));
   const width = Math.round(Math.min(most, Math.max(min, wanted)));
-  if (wanted < min) note(`${label}最窄 ${metres(min)} 公尺。`);
+  if (wanted < min) note(t().tooNarrow(kindName(block.kind), metres(min)));
   else if (wanted > most) {
-    note(most === MAX_BLOCK ? `一塊最寬 ${metres(MAX_BLOCK)} 公尺。` : '路寬已經用完。先縮窄別的積木，或把路寬改大。');
+    note(most === MAX_BLOCK ? t().tooWide(metres(MAX_BLOCK)) : t().streetFull);
   }
   if (width !== block.width) session!.edit((d) => d.set_width(block.id, width));
   else draw();
@@ -94,12 +100,10 @@ const remove = () =>
     if (session!.edit((d) => d.delete_segment(b.id))) choose(next);
   });
 function add(kind: number): void {
-  const { label, min, usual } = KINDS[kind]!;
+  const { min, usual } = KINDS[kind]!;
   const { blocks } = current();
-  if (blocks.length >= MAX_BLOCKS) return note(`一個斷面最多 ${MAX_BLOCKS} 塊。`);
-  if (room() < min) {
-    return note(`剩 ${metres(Math.max(0, room()))} 公尺，放不下${label}（最窄 ${metres(min)} 公尺）。先縮窄別的積木，或把路寬改大。`);
-  }
+  if (blocks.length >= MAX_BLOCKS) return note(t().tooManyBlocks(MAX_BLOCKS));
+  if (room() < min) return note(t().noRoom(metres(Math.max(0, room())), kindName(kind), metres(min)));
   const index = chosenIndex();
   const at = index < 0 ? blocks.length : index + 1;
   let id = '';
@@ -214,7 +218,7 @@ function drawPicture(blocks: readonly Block[]): void {
   $('picture').replaceChildren(
     drawSection(model!.total, blocks, {
       width: Math.max(240, $('street').clientWidth),
-      label: `${section.name}的街道斷面`,
+      label: t().picture(section.name),
       pins: pinNumbers().filter((p) => p.plan === section.id),
     }),
   );
@@ -235,11 +239,10 @@ function place(blocks: readonly Block[]): void {
 function drawBlocks(section: Section): void {
   const chosen = section.blocks.find((b) => b.id === selected);
   const buttons = section.blocks.map((block, i) => {
-    const { label } = KINDS[block.kind]!;
     const el = button('', () => (picking ? undefined : choose(block.id)), {
       data: { key: block.id },
       attributes: {
-        'aria-label': `第 ${i + 1} 塊，${label}，${metres(block.width)} 公尺`,
+        'aria-label': t().block(i + 1, kindName(block.kind), metres(block.width)),
         'aria-pressed': String(block.id === selected),
       },
     });
@@ -260,20 +263,22 @@ function drawBlocks(section: Section): void {
 
 function drawPlans(): void {
   const names = [model!.base, ...model!.plans].map((section, i) => {
-    const extra = i > MAX_PLANS ? '（超出名額）' : '';
-    return button(clip(section.name, 30) + extra, () => show(section.id), {
+    const name = clip(section.name, 30);
+    return button(i > MAX_PLANS ? t().extraPlan(name) : name, () => show(section.id), {
       data: { key: `plan-${section.id}` },
       attributes: { 'aria-pressed': String(section.id === shown) },
     });
   });
-  const more = button('＋ 新方案', addPlan, { data: { key: 'add-plan' }, attributes: { id: 'add-plan' } });
+  const more = button(t().addPlan, addPlan, { data: { key: 'add-plan' }, attributes: { id: 'add-plan' } });
   more.disabled = model!.plans.length >= MAX_PLANS;
   refill($('plans'), ...names, more);
 }
 function addPlan(): void {
   const source = current();
-  const names = new Set(model!.plans.map((p) => p.name));
-  const name = [...'ABCDEFGH'].map((c) => `方案 ${c}`).find((n) => !names.has(n)) ?? '新方案';
+  // A letter counts as taken in both languages: 方案 A next to Plan A would be confusing.
+  const taken = new Set(model!.plans.map((p) => /^(?:方案|Plan) ([A-H])$/.exec(p.name)?.[1]));
+  const letter = [...'ABCDEFGH'].find((c) => !taken.has(c));
+  const name = letter ? t().planName(letter) : t().newPlan;
   const { blocks } = source;
   let id = '';
   const done = session!.edit((d) => {
@@ -282,7 +287,15 @@ function addPlan(): void {
   if (!done) return;
   model = readModel(session!.doc!);
   show(id);
-  note(`已把「${clip(source.name, 30)}」複製成「${name}」，在這裡改不會動到原本的斷面。`);
+  note(t().copied(clip(source.name, 30), name));
+}
+
+const PALETTE = ['car', 'sidewalk', 'refuge', 'bike', 'bus-bay', 'bus-lane', 'buffer'] as const;
+function drawPalette(): void {
+  refill(
+    $('palette'),
+    ...PALETTE.map((key) => button(kindName(KIND_INDEX[key]), () => add(KIND_INDEX[key]), { data: { kind: key, key } })),
+  );
 }
 
 function drawEditor(): void {
@@ -291,21 +304,21 @@ function drawEditor(): void {
   drawPicture(section.blocks);
   drawBlocks(section);
   const sum = used(section.blocks);
-  $('budget').textContent = `路寬 ${metres(model!.total)} 公尺，已用 ${metres(sum)}，剩 ${metres(model!.total - sum)}`;
+  $('budget').textContent = t().budget(metres(model!.total), metres(sum), metres(model!.total - sum));
 
   const { overflow } = section;
   $('overflow').hidden = !overflow.length;
   if (overflow.length) {
     refill(
       $('overflow'),
-      `有 ${overflow.length} 塊放不進路寬（多人同時加寬時會發生），目前沒有畫出來。把路寬改大，或 `,
-      button('刪除放不下的積木', () => session!.edit((d) => overflow.forEach((b) => d.delete_segment(b.id))), { data: { key: 'overflow' } }),
+      t().overflow(overflow.length),
+      button(t().deleteOverflow, () => session!.edit((d) => overflow.forEach((b) => d.delete_segment(b.id))), { data: { key: 'overflow' } }),
     );
   }
 
   const index = chosenIndex();
   const block = section.blocks[index];
-  $('chosen').textContent = block ? `${index + 1}. ${KINDS[block.kind]!.label}` : '先選一塊積木';
+  $('chosen').textContent = block ? `${index + 1}. ${kindName(block.kind)}` : t().chooseBlock;
   for (const id of ['narrower', 'wider', 'left', 'right', 'delete', 'width']) input(id).disabled = !block;
   input('left').disabled ||= index === 0;
   input('right').disabled ||= index === section.blocks.length - 1;
@@ -314,8 +327,7 @@ function drawEditor(): void {
   setValue(input('total'), metres(model!.total));
   setValue(input('title'), model!.title);
   $('plan-tools').hidden = shown === '';
-  // The stored name, without the number that tells two equal names apart.
-  setValue(input('plan-name'), section.name.replace(/（\d+）$/, ''));
+  setValue(input('plan-name'), section.stored);
   const { doc } = session!;
   input('undo').disabled = !doc!.can_undo();
   input('redo').disabled = !doc!.can_redo();
@@ -324,18 +336,17 @@ function drawEditor(): void {
 function drawMetrics(): void {
   const now = assess(current().blocks);
   const before = shown === '' ? null : assess(model!.base.blocks);
-  const compare = (value: (m: Metrics) => string) => (before ? `現況 ${value(before)}` : '');
-  const walk = (m: Metrics, speed: number) => (m.crossing ? `${seconds(m.crossing.longest, speed)} 秒` : '—');
+  const compare = (value: (m: Metrics) => string) => (before ? t().before(value(before)) : '');
   const cross = now.crossing;
   const route = !cross
-    ? '沒有車道要過'
+    ? t().noRoad
     : cross.stages > 1
-      ? `分 ${cross.stages} 段，最長一段 ${metres(cross.longest)} 公尺`
-      : `一次走完 ${metres(cross.length)} 公尺`;
+      ? t().stages(cross.stages, metres(cross.longest))
+      : t().oneStage(metres(cross.length));
   const items: [string, string, string[]][] = [
-    ['每小時運人量上限', peopleText(now), ['各車道雙向合計', compare(peopleText)]],
-    ['行人過街', walk(now, WALKING.usual), [route, compare((m) => walk(m, WALKING.usual))]],
-    ['學童過街', walk(now, WALKING.school), ['以每秒 0.8 公尺計', compare((m) => walk(m, WALKING.school))]],
+    [t().capacity, peopleText(now), [t().bothWays, compare(peopleText)]],
+    [t().walkUsual, secondsText(now, WALKING.usual), [route, compare((m) => secondsText(m, WALKING.usual))]],
+    [t().walkSchool, secondsText(now, WALKING.school), [t().schoolSpeed, compare((m) => secondsText(m, WALKING.school))]],
   ];
   $('metrics').replaceChildren(
     ...items.map(([name, value, more]) =>
@@ -345,8 +356,11 @@ function drawMetrics(): void {
   const { warnings } = now;
   $('warnings').replaceChildren(
     ...(warnings.length
-      ? warnings.map((w) => make('li', {}, make('strong', { text: `${w.level}：` }), `${w.text}（${w.source}）`))
-      : [make('li', { text: current().blocks.length ? '沒有觸發安全提醒。' : '加幾塊積木就會開始估算。' })]),
+      ? warnings.map((w) => {
+          const [level, rest] = t().warning(w.level, w.text, w.source);
+          return make('li', {}, make('strong', { text: level }), rest);
+        })
+      : [make('li', { text: current().blocks.length ? t().noWarnings : t().addBlocks })]),
   );
 }
 
@@ -363,15 +377,17 @@ function pick(on: boolean): void {
   if (on) $('street').scrollIntoView({ block: 'center' });
 }
 
+const spot = (at: number | null): string => (at === null ? t().junction : t().fromLeft(metres(at)));
+
 function drawPins(): void {
   const places: [string, string][] = [];
-  if (pinAt !== null) places.push([String(pinAt), `左起 ${metres(pinAt)} 公尺`]);
+  if (pinAt !== null) places.push([String(pinAt), t().fromLeft(metres(pinAt))]);
   let left = 0;
   current().blocks.forEach((b, i) => {
-    places.push([`block ${b.id} ${Math.round(left + b.width / 2)}`, `第 ${i + 1} 塊，${KINDS[b.kind]!.label}`]);
+    places.push([`block ${b.id} ${Math.round(left + b.width / 2)}`, t().inBlock(i + 1, kindName(b.kind))]);
     left += b.width;
   });
-  places.push(['junction', '路口']);
+  places.push(['junction', t().junction]);
   const list = select('pin-place');
   // Rebuilding an open list would close it.
   if (JSON.stringify(places) !== list.dataset['places']) {
@@ -385,16 +401,15 @@ function drawPins(): void {
   refill(
     $('pins'),
     ...pinNumbers().map((pin) => {
-      const section = sectionOf(model!, pin.plan)!;
-      const where = `${clip(section.name, 30)}，${pin.at === null ? '路口' : `左起 ${metres(pin.at)} 公尺`}`;
+      const where = t().place(clip(sectionOf(model!, pin.plan)!.name, 30), spot(pin.at));
       return make(
         'li',
         {},
         make('span', { class: 'number', text: String(pin.number) }),
         make('span', { class: 'body' }, make('span', { class: 'where', text: where }), pin.text),
-        button('刪除', () => session!.edit((d) => d.delete_pin(pin.id)), {
+        button(t().remove, () => session!.edit((d) => d.delete_pin(pin.id)), {
           data: { key: pin.id },
-          attributes: { 'aria-label': `刪除第 ${pin.number} 則留言` },
+          attributes: { 'aria-label': t().removePin(pin.number) },
         }),
       );
     }),
@@ -407,7 +422,7 @@ function addPin(): void {
   const text = field.value.trim();
   if (!text) {
     field.focus();
-    return note('先寫下說明再插針。');
+    return note(t().pinEmpty);
   }
   const value = select('pin-place').value;
   const at = value === 'junction' ? undefined : Number(value.split(' ').at(-1));
@@ -418,8 +433,8 @@ function addPin(): void {
 
 function savePins(): void {
   const lines = pinNumbers().map((p) => {
-    const where = p.at === null ? '路口' : `左起 ${metres(p.at)} 公尺`;
-    return `${p.number}. ${sectionOf(model!, p.plan)!.name}，${where}：${p.text}`;
+    const where = t().place(sectionOf(model!, p.plan)!.name, spot(p.at));
+    return `${p.number}. ${t().pinLine(where, p.text)}`;
   });
   download(`${lines.join('\n')}\n`, 'street-pins.txt');
 }
@@ -435,7 +450,7 @@ function loadVoter(name: string): void {
     if (!/^[0-9a-f]{16}$/.test(voter)) localStorage.setItem(`voter-${name}`, (voter = fresh()));
   } catch {
     voter = fresh();
-    note('這個瀏覽器不能存匿名編號，重新整理後會被當成另一個人。');
+    note(t().noVoterStorage);
   }
 }
 
@@ -451,8 +466,8 @@ function drawVote(): void {
 
   const extra = model!.plans.length - plans.length;
   $('vote-help').textContent = open
-    ? `照喜歡的順序點方案，再點一次取消。不用全部排完。${extra ? `方案超過 ${MAX_PLANS} 個，後面 ${extra} 個不列入投票，請先刪到 ${MAX_PLANS} 個以內。` : ''}`
-    : '要有 2 個以上的方案才能投票。用上面的「＋ 新方案」建立。';
+    ? t().voteHelp + (extra ? t().extraPlans(MAX_PLANS, extra) : '')
+    : t().needPlans;
   refill(
     $('ballot'),
     ...(open ? plans : []).map((plan) => {
@@ -461,23 +476,19 @@ function drawVote(): void {
         draft = rank < 0 ? [...ranking, plan.id] : ranking.filter((id) => id !== plan.id);
         draw();
       }, { data: { key: plan.id }, attributes: { 'aria-pressed': String(rank >= 0) } });
-      el.append(make('b', { text: rank < 0 ? '還沒排' : `第 ${rank + 1} 志願` }), clip(plan.name, 30));
+      el.append(make('b', { text: rank < 0 ? t().unranked : t().rank(rank + 1) }), clip(plan.name, 30));
       return el;
     }),
   );
   const same = ranking.join() === mine.join();
   input('cast').disabled = !open || same;
-  input('cast').textContent = mine.length && !ranking.length ? '收回我的票' : mine.length ? '改投' : '送出投票';
+  input('cast').textContent = mine.length && !ranking.length ? t().withdraw : mine.length ? t().recast : t().cast;
   input('clear-ballot').disabled = !open || !ranking.length;
-  const missing = plans.filter((p) => !mine.includes(p.id)).map((p) => `「${clip(p.name, 30)}」`);
-  $('my-vote').textContent = !open
-    ? ''
-    : mine.length
-      ? `你投的是：${mine.map(nameOf).join(' ＞ ')}。${missing.length ? `沒排到${missing.join('、')}。` : ''}${same ? '' : '上面的修改還沒送出。'}`
-      : '你還沒投票。';
+  const missing = plans.filter((p) => !mine.includes(p.id)).map((p) => t().quote(clip(p.name, 30)));
+  setText('my-vote', !open ? '' : mine.length ? t().myVote(mine.map(nameOf), t().join(missing), same) : t().notVoted);
 
   const result = tally(plans.map((p) => p.id), model!.votes.values());
-  $('verdict').textContent = open ? verdict(model!, result) : '還沒開始投票。';
+  $('verdict').textContent = open ? verdict(model!, result) : t().noVoteYet;
   $('rounds').replaceChildren(...(open && result.rounds.length ? [roundsTable(model!, result)] : []));
 }
 
@@ -507,30 +518,38 @@ function drawPeople(): void {
     if (index >= 0) {
       const row = rows.get(sel!) ?? 0;
       rows.set(sel!, row + 1);
-      tag(name, `${name} 編輯中`, used(blocks.slice(0, index)) / model.total, `${row * 1.375}rem`, 'editing');
+      tag(name, t().editing(shownName(name)), used(blocks.slice(0, index)) / model.total, `${row * 1.375}rem`, 'editing');
     }
     // Somebody looking at another section points at something that is not here.
-    if (x !== null && y !== null && (index >= 0 || sel === `plan/${shown}`)) tag(name, `▲ ${name}`, x, `${y * 90}%`, 'pointer');
+    if (x !== null && y !== null && (index >= 0 || sel === `plan/${shown}`)) tag(name, `▲ ${shownName(name)}`, x, `${y * 90}%`, 'pointer');
   }
   $('cursors').replaceChildren(...tags);
 }
 
+/** What others changed, read out at most every few seconds: a drag alone is many changes. */
+const news = new News();
+const NEWS_MS = 5_000;
+const tellNews = throttle(() => {
+  const text = news.take();
+  if (text) $('others').textContent = text;
+}, NEWS_MS);
+
 // ---- files and printing ----
 
 async function importSection(file: File): Promise<void> {
-  if (file.size > MAX_BYTES) return note(`沒有匯入：檔案超過 ${MAX_BYTES / 1024} KB。`);
+  if (file.size > MAX_BYTES) return note(t().fileTooBig(MAX_BYTES / 1024));
   const parsed = parseSection(await file.text());
-  if (!parsed.ok) return note(`沒有匯入，房間沒有改變：${parsed.error}。`);
+  if (!parsed.ok) return note(t().notImported(parsed.error));
   const { blocks } = parsed;
   if (used(blocks) > model!.total) {
-    return note(`沒有匯入，房間沒有改變：檔案的積木共 ${metres(used(blocks))} 公尺，這裡的路寬只有 ${metres(model!.total)} 公尺。先把路寬改大。`);
+    return note(t().notImported(t().sectionTooWide(metres(used(blocks)), metres(model!.total))));
   }
   const done = session!.edit((d) =>
     d.replace_section(shown, Uint8Array.from(blocks, (b) => b.kind), Uint32Array.from(blocks, (b) => b.width)),
   );
   if (!done) return;
   choose(null);
-  note(`已用檔案取代「${clip(current().name, 30)}」的積木，按「撤銷」可以還原。`);
+  note(t().replaced(clip(current().name, 30)));
 }
 
 const roomLink = () => location.origin + location.pathname + location.hash;
@@ -550,14 +569,14 @@ function countPins(): void {
   $('proposal').replaceChildren();
   $('print-pins').textContent =
     without === all && withQr === all
-      ? `${all} 則留言都印得下。`
-      : `留言共 ${all} 則。不印 QR Code 印得下前 ${without} 則，印 QR Code 印得下前 ${withQr} 則，紙上會註明還有幾則。要完整清單請用「下載全部留言」。`;
+      ? t().pinsFit(all)
+      : t().pinsCut(all, without!, withQr!);
 }
 function askPrint(): void {
   const list = select('print-plan');
   list.replaceChildren(
     ...model!.plans.map((p) => make('option', { text: clip(p.name, 30), attributes: { value: p.id } })),
-    ...(model!.plans.length ? [] : [make('option', { text: '還沒有方案，只印現況', attributes: { value: '' } })]),
+    ...(model!.plans.length ? [] : [make('option', { text: t().onlyToday, attributes: { value: '' } })]),
   );
   list.value = planToPrint() ?? '';
   countPins();
@@ -582,15 +601,15 @@ addEventListener('afterprint', () => {
 
 function draw(): void {
   if (!session) return;
-  $('peers').textContent = session.online ? `連線中的其他分頁：${session.peers}` : '已斷線，修改照常存在本機';
-  $('toggle').textContent = session.online ? '斷線' : '重新連線';
+  setText('peers', session.online ? t().peers(session.peers) : t().offline);
+  $('toggle').textContent = session.online ? t().disconnect : t().reconnect;
   $('main').hidden = !session.doc;
   if (!session.doc || dragging) return;
   model = readModel(session.doc);
   if (!sectionOf(model, shown)) {
     shown = '';
     pinAt = null;
-    note('這個方案被刪除了，已回到現況。');
+    note(t().planGone);
   }
   if (selected && chosenIndex() < 0) selected = null;
   drawEditor();
@@ -598,6 +617,21 @@ function draw(): void {
   drawPins();
   drawVote();
   drawPeople();
+}
+
+/** Packets that did not open. */
+let dropped = 0;
+function switchLanguage(): void {
+  translatePage();
+  const other = language() === 'en' ? { text: '中文', lang: 'zh-Hant-TW' } : { text: 'English', lang: 'en' };
+  $('language').textContent = other.text;
+  $('language').lang = other.lang;
+  for (const [id, text] of banners) banner(id, text);
+  if (dropped) setText('rejected', t().rejected(dropped));
+  $('message').textContent = '';
+  $('others').textContent = '';
+  drawPalette();
+  draw();
 }
 
 function wire(s: Session): void {
@@ -611,11 +645,6 @@ function wire(s: Session): void {
   click('delete', remove);
   click('undo', () => s.revert('undo'));
   click('redo', () => s.revert('redo'));
-  $('palette').replaceChildren(
-    ...(['car', 'sidewalk', 'refuge', 'bike', 'bus-bay', 'bus-lane', 'buffer'] as const).map((key) =>
-      button(KINDS[KIND_INDEX[key]]!.label, () => add(KIND_INDEX[key]), { data: { kind: key } }),
-    ),
-  );
   input('width').onchange = () => {
     const metresTyped = input('width').valueAsNumber;
     withChosen((b) => (Number.isFinite(metresTyped) ? setWidth(b, metresTyped * 100) : (input('width').value = metres(b.width))));
@@ -625,19 +654,21 @@ function wire(s: Session): void {
     const least = Math.max(MIN_TOTAL, ...[model!.base, ...model!.plans].map((p) => used(p.blocks)));
     if (total >= least && total <= MAX_TOTAL) return void s.edit((d) => d.set_total(total));
     input('total').value = metres(model!.total);
-    note(`路寬要在 ${metres(least)}～${metres(MAX_TOTAL)} 公尺之間（不能小於任何一個斷面已經用掉的寬度）。`);
+    note(t().totalRange(metres(least), metres(MAX_TOTAL)));
   };
   input('title').onchange = () => s.edit((d) => d.set_title(input('title').value.trim()));
   input('plan-name').onchange = () => {
     const name = input('plan-name').value.trim();
     if (name) s.edit((d) => d.rename_plan(shown, name));
-    else input('plan-name').value = current().name;
+    else input('plan-name').value = current().stored;
   };
   click('delete-plan', () => {
     const { name, id } = current();
     if (!s.edit((d) => d.delete_plan(id))) return;
     show('');
-    note(`已刪除「${clip(name, 30)}」，它的插針也一起收起來，按「撤銷」可以還原。`);
+    // The button that was pressed is gone now.
+    $('plans').querySelector('button')?.focus();
+    note(t().planDeleted(clip(name, 30)));
   });
 
   click('add-pin', addPin);
@@ -645,12 +676,22 @@ function wire(s: Session): void {
   click('pin-pick', () => pick(!picking));
   $('blocks').onclick = (e) => {
     if (!picking) return;
-    pinAt = Math.round(placeOf(e) / STEP) * STEP;
+    // Enter on a block has no pointer position: take the middle of that block.
+    const index = [...$('blocks').querySelectorAll('button')].findIndex((b) => b === e.target);
+    const { blocks } = current();
+    const middle = e.detail === 0 && index >= 0 ? used(blocks.slice(0, index)) + blocks[index]!.width / 2 : placeOf(e);
+    pinAt = Math.round(middle / STEP) * STEP;
     pick(false);
     draw();
     select('pin-place').value = String(pinAt);
     $('pin-text').focus();
   };
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && picking) {
+      pick(false);
+      $('pin-pick').focus();
+    }
+  });
   select('pin-place').onchange = () => {
     if (select('pin-place').value !== String(pinAt)) pinAt = null;
   };
@@ -667,8 +708,8 @@ function wire(s: Session): void {
   click('print-cancel', () => $<HTMLDialogElement>('print-dialog').close());
   click('copy-link', () =>
     navigator.clipboard.writeText(roomLink()).then(
-      () => note('已複製。拿到連結的人都能讀、改、刪全部內容。'),
-      () => note('複製失敗，請直接複製網址列。'),
+      () => note(t().linkCopied),
+      () => note(t().linkNotCopied),
     ),
   );
   click('export-section', () => {
@@ -681,7 +722,7 @@ function wire(s: Session): void {
   const onFile = (id: string, action: (file: File) => Promise<void>) => {
     input(id).onchange = () => {
       const file = input(id).files?.[0];
-      if (file) action(file).catch(() => note('檔案讀不進來。'));
+      if (file) action(file).catch(() => note(t().fileUnreadable));
       input(id).value = '';
     };
   };
@@ -704,6 +745,13 @@ function wire(s: Session): void {
   }).observe(street);
 }
 
+useLanguage(savedLanguage());
+switchLanguage();
+$('language').onclick = () => {
+  useLanguage(language() === 'en' ? 'zh-Hant-TW' : 'en');
+  saveLanguage();
+  switchLanguage();
+};
 $('new-room').onclick = () => location.assign(location.pathname + location.search);
 
 startSession({
@@ -716,7 +764,7 @@ startSession({
   },
   state(value) {
     $('waiting').hidden = value !== 'waiting';
-    if (value === 'badlink') banner('fatal', '房間連結格式不對。請向分享的人要完整的連結。');
+    if (value === 'badlink') banner('fatal', () => t().badLink);
   },
   saveError: (text) => banner('save-error', text),
   broken(text, aside) {
@@ -726,10 +774,15 @@ startSession({
   },
   note,
   rejected(count) {
-    $('rejected').textContent = `收到 ${count} 個解不開的封包（金鑰不符或資料被改過），已丟棄。`;
+    dropped = count;
+    setText('rejected', t().rejected(count));
   },
   draw,
   presence: drawPeople,
+  changed(before, after) {
+    news.add(readModel({ rows: () => before }), readModel({ rows: () => after }));
+    tellNews();
+  },
   history: () => {},
   fingerprint: () => {},
 }).then(
@@ -740,5 +793,5 @@ startSession({
     started.point({ sel: 'plan/' });
     wire(started);
   },
-  () => banner('fatal', '頁面啟動失敗。'),
+  () => banner('fatal', () => t().startFailed),
 );

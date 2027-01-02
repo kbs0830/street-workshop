@@ -1,4 +1,5 @@
 // Rough indicators of a cross-section. Every number here has its source in docs/WORKSHOP.md.
+import { t } from './i18n.ts';
 import { KIND_INDEX, metres, used } from './model.ts';
 
 /** People per hour for a 3 m wide lane or equivalent width: Global Street Design Guide. */
@@ -17,7 +18,8 @@ export const GUIDE = {
 } as const;
 
 type Blocks = readonly { kind: number; width: number }[];
-export type Warning = { level: '應' | '宜' | '提醒'; text: string; source: string };
+/** `level` keeps the force of the design code: 應 (required), 宜 (advised), or a note of our own. */
+export type Warning = { level: string; text: string; source: string };
 export type Crossing = {
   /** Kerb to kerb, in cm. */
   length: number;
@@ -64,33 +66,36 @@ export const seconds = (cm: number, speed: number): number => Math.ceil(cm / 100
 
 function warningsFor(blocks: Blocks, cross: Crossing | null): Warning[] {
   const list: Warning[] = [];
-  const add = (level: Warning['level'], text: string, source: string) => list.push({ level, text, source });
+  const say = t();
+  const { must, should, notice } = say;
+  const add = (level: string, text: string, section?: string) =>
+    list.push({ level, text, source: section ? say.code(section) : say.codeSidewalks });
   const narrow = (kind: number, below: number) => blocks.filter((b) => b.kind === kind && b.width < below).length;
 
   const edge = blocks.filter((b) => b.kind !== BUFFER);
-  const missing = [edge[0]?.kind !== WALK && '左側', edge.at(-1)?.kind !== WALK && '右側'].filter(Boolean);
-  if (missing.length) add('應', `${missing.join('、')}沒有人行道。`, '設計規範第六章');
+  const [left, right] = [edge[0]?.kind !== WALK, edge.at(-1)?.kind !== WALK];
+  if (left || right) add(must, say.noSidewalk(left, right));
   if (cross) {
     const length = metres(cross.length);
     const wide = blocks.some((b) => b.kind === REFUGE && b.width >= GUIDE.refugeWidth);
     if (!wide && cross.length >= GUIDE.refugeRequired) {
-      add('應', `過街距離 ${length} 公尺，達 25 公尺，應設庇護島。`, '設計規範 15.2.5');
+      add(must, say.refugeRequired(length), '15.2.5');
     } else if (!wide && cross.length >= GUIDE.refugeAdvised) {
-      add('宜', `過街距離 ${length} 公尺，達 15 公尺，宜設庇護島。`, '設計規範 15.2.5');
+      add(should, say.refugeAdvised(length), '15.2.5');
     }
   }
   const refuges = narrow(REFUGE, GUIDE.refugeWidth);
-  if (refuges) add('宜', `${refuges} 座庇護島不到 1.5 公尺，行人不容易站穩，過街時間不把它當成中途停留點。`, '設計規範 15.2.5');
+  if (refuges) add(should, say.narrowRefuges(refuges), '15.2.5');
   const walks = narrow(WALK, GUIDE.sidewalkAdvised);
-  if (walks) add('宜', `${walks} 段人行道不到 2.5 公尺（淨寬還要再扣掉路燈、電箱等設施）。`, '設計規範 6.1');
+  if (walks) add(should, say.narrowWalks(walks), '6.1');
   const lanes = narrow(CAR, GUIDE.mainRoadLane);
-  if (lanes) add('提醒', `${lanes} 條車道不到 3 公尺，只有服務道路可以這麼窄。`, '設計規範 2.2.1');
+  if (lanes) add(notice, say.narrowLanes(lanes), '2.2.1');
   const buses = narrow(BUS, GUIDE.busLaneAdvised);
-  if (buses) add('宜', `${buses} 條公車道不到 3.5 公尺。`, '設計規範 2.2.4');
+  if (buses) add(should, say.narrowBuses(buses), '2.2.4');
   const inner = (i: number, side: Blocks) =>
     blocks[i]!.kind === BAY && side.some((b) => b.kind === CAR || b.kind === BUS);
   if (blocks.some((_, i) => inner(i, blocks.slice(0, i)) && inner(i, blocks.slice(i + 1)))) {
-    add('提醒', '公車彎夾在車道中間，乘客要穿越車道才能上車。', '設計規範 10.1.1');
+    add(notice, say.innerBay, '10.1.1');
   }
   return list;
 }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createStreetServer } from '../serve.mjs';
-import { visit, watchServer } from './diagnose.mjs';
+import { connectionReport, traceConnections, visit, watchServer } from './diagnose.mjs';
 
 const { PLAYWRIGHT_DIR, CHROME_PATH } = process.env;
 assert.ok(PLAYWRIGHT_DIR && CHROME_PATH, 'set PLAYWRIGHT_DIR and CHROME_PATH');
@@ -37,6 +37,13 @@ context.on('page', (page) => {
   page.on('pageerror', (e) => problems.push(String(e)));
 });
 
+// Report-only policies included: they block nothing, so nothing else would show a violation.
+await context.addInitScript(() =>
+  addEventListener('securitypolicyviolation', (e) => console.error(`CSP ${e.disposition}: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`)),
+);
+
+await context.addInitScript(traceConnections);
+
 const results = [];
 async function check(name, body) {
   const before = new Set(context.pages());
@@ -45,7 +52,7 @@ async function check(name, body) {
     await body();
     results.push(`ok    ${name}`);
   } catch (error) {
-    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}`);
+    results.push(`FAIL  ${name}: ${String(error.message).trim().replace(/\n+/g, '\n        ')}\n${await connectionReport(context)}`);
     await recover(before, length).catch((e) => results.push(`        not recovered: ${e.message.split('\n')[0]}`));
     process.exitCode = 1;
   }
@@ -244,12 +251,40 @@ try {
     });
     await visit(e, `${origin}/lab.html?device=e${link}`, watch, loads);
     await until('lost messages', () => e.evaluate(() => globalThis.lost > 0));
-    await e.waitForSelector('body[data-peers="2"]', { timeout: 25_000 });
+    await peers(e, 2);
     await converged(a, e);
     await e.close();
     await peers(a, 1);
     await peers(b, 1);
   });
+
+  // Seen on a runner in 7 of 150 rooms: one side never got past setLocalDescription and told nobody.
+  // The id decides who offers, so a low and a high one put the new tab on either side.
+  for (const [role, byte] of [['offers', 0], ['answers', 255]]) {
+    await check(`a handshake the browser refuses once is tried again by the side that ${role}`, async () => {
+      const e = await context.newPage();
+      await e.addInitScript((byte) => {
+        const random = Crypto.prototype.getRandomValues;
+        Crypto.prototype.getRandomValues = function (into) {
+          return into instanceof Uint8Array && into.length === 8 ? into.fill(byte) : random.call(this, into);
+        };
+        const native = RTCPeerConnection.prototype.setLocalDescription;
+        globalThis.refused = 0;
+        RTCPeerConnection.prototype.setLocalDescription = async function (...given) {
+          if (globalThis.refused) return native.apply(this, given);
+          globalThis.refused += 1;
+          throw new DOMException('refused by the test', 'OperationError');
+        };
+      }, byte);
+      await visit(e, `${origin}/lab.html?device=e${link}`, watch, loads);
+      await peers(e, 2);
+      assert.equal(await e.evaluate(() => globalThis.refused), 1);
+      await converged(a, e);
+      await e.close();
+      await peers(a, 1);
+      await peers(b, 1);
+    });
+  }
 
   await check('a wrong key opens nothing and leaves the saved copy alone', async () => {
     const onDisk = async () => JSON.stringify(await dump(a, 'street-workshop-a'));
@@ -489,7 +524,7 @@ try {
     await page.close();
   });
 
-  await check('no page errors or console errors', async () => {
+  await check('no page errors, console errors or policy violations', async () => {
     assert.deepEqual(problems, []);
   });
 

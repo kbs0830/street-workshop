@@ -29,3 +29,50 @@ jobs:
             node bench/run.mjs $lib target/glue/$lib target/wasm32-unknown-unknown/release size
           done
       - run: node --test "web/test/*.test.ts"
+
+  # Licences, advisories and sources of the crates, and a CycloneDX list of what is in the WASM file.
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - run: cargo install --locked cargo-deny@0.22.3 cargo-cyclonedx@0.5.10
+      - run: cargo deny --locked check
+      - run: |
+          cargo cyclonedx --manifest-path crates/wasm-custom/Cargo.toml --target wasm32-unknown-unknown \
+            --format json --spec-version 1.5 --override-filename sbom.cdx
+          jq --exit-status '.bomFormat == "CycloneDX" and (.components | length > 0)' crates/wasm-custom/sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: crates/wasm-custom/sbom.cdx.json
+          if-no-files-found: error
+
+  # The Chrome that comes with the runner, driven by the Playwright version locked in web/e2e.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - run: cargo build --release --locked --target wasm32-unknown-unknown -p wasm-custom
+      - run: |
+          cargo run --locked -p bindgen -- target/wasm32-unknown-unknown/release/wasm_custom.wasm target/glue/custom
+          printf '{"type":"module"}' > target/glue/custom/package.json
+      - run: npm ci --prefix web/e2e --ignore-scripts --no-audit --no-fund
+      # The page limits are measured with Chinese text, and the runner has no Chinese font.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - run: |
+          export PLAYWRIGHT_DIR="$PWD/web/e2e/node_modules/playwright-core" CHROME_PATH="$(command -v google-chrome)"
+          google-chrome --version
+          node web/e2e/run.mjs
+          node web/e2e/workshop.mjs

@@ -1,6 +1,7 @@
 // The cross-section as SVG, for the screen and for paper. Colours are fixed: the picture sits
 // on its own light ground in both themes, and prints as it looks.
-import { KIND_INDEX, KINDS, metres } from './model.ts';
+import { language, t } from './i18n.ts';
+import { KIND_INDEX, kindName, KINDS, metres } from './model.ts';
 import type { Pin } from './model.ts';
 
 const INK = '#1a1a1a';
@@ -8,6 +9,9 @@ const SHAPE = '#4c5661';
 const GREEN = '#4f7a4a';
 const SVG = 'http://www.w3.org/2000/svg';
 const LABEL = 14;
+/** Latin letters turned on their side: size, and how much of it a letter is wide on average. */
+const TURNED = 11;
+const LETTER = 0.56;
 /** Room for labels and widths under the road surface. */
 const FOOT = 84;
 
@@ -70,7 +74,8 @@ export function drawSection(
   const parts: SVGElement[] = [];
   let left = 0;
   for (const block of blocks) {
-    const { label, fill } = KINDS[block.kind]!;
+    const { fill } = KINDS[block.kind]!;
+    const label = kindName(block.kind);
     const w = block.width * scale;
     const centre = left + w / 2;
     parts.push(...figure(block.kind, centre, ground, upright, w / upright));
@@ -78,8 +83,17 @@ export function drawSection(
     const text = (y: number, content: string, size = LABEL) =>
       el('text', { x: centre, y, 'font-size': size, 'text-anchor': 'middle', fill: INK }, content);
     const chars = [...label];
-    if (w >= chars.length * LABEL + 4) parts.push(text(ground + 34, label));
-    // Too narrow for a line: one character below the other.
+    const latin = language() === 'en';
+    if (w >= chars.length * LABEL * (latin ? LETTER : 1) + 4) parts.push(text(ground + 34, label));
+    else if (latin) {
+      // Too narrow for a line: turned, between the road surface and the width.
+      const y = ground + (FOOT - 20) / 2;
+      if (w >= TURNED + 3) {
+        const turned = { x: centre, y: y + 4, 'font-size': TURNED, 'text-anchor': 'middle', fill: INK, transform: `rotate(-90 ${centre} ${y})` };
+        parts.push(el('text', turned, label));
+      }
+    }
+    // The same in Chinese: one character below the other.
     else if (w >= LABEL + 2) chars.forEach((c, i) => parts.push(text(ground + 15 + i * 13.5, c, 12.5)));
     if (w >= 24) parts.push(text(ground + FOOT - 8, metres(block.width), 12.5));
     left += w;
@@ -90,7 +104,7 @@ export function drawSection(
       el('rect', { x: left, y: ground, width: w, height: FOOT, fill: 'none', stroke: '#5f6368', 'stroke-width': 0.75, 'stroke-dasharray': '4 3' }),
     );
     if (w >= 34) {
-      parts.push(el('text', { x: left + w / 2, y: ground + 34, 'font-size': 12.5, 'text-anchor': 'middle', fill: '#4a4f55' }, '未用'));
+      parts.push(el('text', { x: left + w / 2, y: ground + 34, 'font-size': 12.5, 'text-anchor': 'middle', fill: '#4a4f55' }, t().unused));
     }
   }
   for (const { at, number } of options.pins ?? []) {
